@@ -13,6 +13,7 @@ export default {
   taglineLine2: "in one Claude session.",
   subtitle: "Scaffold, fill the listing, render screenshots, wire OAuth, submit to the Web Store.",
   footer: "github.com/codyhxyz/create-chrome-extension",
+  icon: "../assets/icon.svg",
   theme: "dark",
   accent: "#34A853",
 };

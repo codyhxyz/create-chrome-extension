@@ -1,4 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <rect width="128" height="128" rx="16" fill="#3b82f6"/>
-  <text x="64" y="80" text-anchor="middle" font-family="system-ui, sans-serif" font-weight="700" font-size="64" fill="white">E</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- create-chrome-extension: a puzzle piece carrying a publish arrow (build an extension, ship it). -->
+  <rect width="128" height="128" rx="28" fill="#e7eeeb"/>
+  <g fill="none" stroke="#4a6f60" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M26 42H47A10 10 0 1 1 65 42H86V59A10 10 0 1 1 86 77V102H26Z"/>
+    <path d="M56 87V58M45 69L56 58L67 69"/>
+  </g>
 </svg>

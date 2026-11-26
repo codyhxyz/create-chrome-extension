@@ -1,3 +1,8 @@
+## [0.3.1] — 2026-11-26
+
+### Changed
+- **New project icon at `assets/icon.svg`**: a puzzle piece carrying a publish arrow, replacing the blue "E" placeholder. It is the one source for the icon: `@wxt-dev/auto-icons` builds the extension's icons from it, `plugin.json` names it in `icon`, the README header shows it, and `marketing/og.config.mjs` points the og card at it (`icon` field, og-card in create-claude-plugin 0.5.2+). `assets/og.png` is re-rendered with it.
+
 ## [0.3.0] — 2026-10-29
 
 ### Added
