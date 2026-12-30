@@ -1,3 +1,15 @@
+## [0.4.0] — 2026-12-30
+
+### Added
+- **First submissions need no dashboard work.** `cws-dashboard.mjs create <zip>` makes the item, and `fill <itemId>` sets every field and picture on the Store listing, Privacy and Distribution tabs from `store/listing.json`, saves, and reads back what the store kept. First used to submit List Search for Google Maps.
+- `add-me-as-tester`, for private test releases.
+
+### Fixed
+- The dashboard script talks to the Chrome the user signed in to, by process. By name, macOS could send commands to a headless Chrome that another program had started.
+- Helper code ran once per page and then failed without an error, so `submit` and `cancel-review` could report the wrong status.
+- Finding a tab takes 0.1 s instead of several seconds with many tabs open, and commands no longer take over a dashboard tab that is open for something else.
+- `--dry-run` counts wherever it appears on the command line.
+
 ## [0.3.1] — 2026-11-26
 
 ### Changed
