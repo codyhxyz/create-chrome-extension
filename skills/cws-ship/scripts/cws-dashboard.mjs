@@ -1,15 +1,18 @@
 #!/usr/bin/env node
 // Drive the Chrome Web Store developer dashboard in the user's own, signed-in
-// Chrome. Covers what the CWS API cannot: the detailed description, homepage /
-// support URLs, review status, cancelling a review, saving and submitting, and
-// arbitrary dashboard JS (Privacy tab checkboxes, rejection text, ...).
+// Chrome. Covers what the CWS API cannot: creating an item, the listing and its
+// pictures, the Privacy tab, visibility, testers, review status, cancelling a
+// review, saving and submitting.
 //
-// Why AppleScript: browser-automation extensions (Claude in Chrome included)
+// Why Apple Events: browser-automation extensions (Claude in Chrome included)
 // are blocked from chrome.google.com/webstore by Chrome itself. Chrome's
 // "Allow JavaScript from Apple Events" is not. macOS only.
 //
 // Usage (every command prints one JSON object):
 //   node cws-dashboard.mjs doctor
+//   node cws-dashboard.mjs create        <zip>                      a new item; prints its itemId
+//   node cws-dashboard.mjs fill          <itemId> [listing.json]    every field and picture of all tabs, saved and read back
+//   node cws-dashboard.mjs add-me-as-tester                         private items are visible only to the account's testers
 //   node cws-dashboard.mjs status        <itemId>
 //   node cws-dashboard.mjs get           <itemId>
 //   node cws-dashboard.mjs set           <itemId> [--description-file f] [--homepage url] [--support url] [--cancel-review]
@@ -19,20 +22,19 @@
 //   node cws-dashboard.mjs js            <itemId> <tab> <file|->     tab: edit | package | privacy | distribution
 //
 // `set` only fills the form. Follow it with `save`, then `submit` when the
-// change should go live. Nothing here uploads a package; use the CWS API for that.
+// change should go live. New versions of an existing item go through the CWS API.
 //
-// Read-only: doctor, status, get. Mutating: set (with --cancel-review), save,
-// submit, cancel-review, js (arbitrary code, assume it mutates). Add --dry-run
-// (or CWS_DRY_RUN=1) to any mutating command to read the page and report what
-// it would do (diff, button enabled?, blockers) without filling or clicking.
+// Read-only: doctor, status, get. The rest change things (js runs arbitrary
+// code, so assume it does). Add --dry-run (or CWS_DRY_RUN=1) to read the page
+// and report what a command would do, without filling or clicking.
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { basename } from "node:path";
 
 const DEVCONSOLE = "https://chrome.google.com/webstore/devconsole";
-const [, , cmd, itemId, ...argv] = process.argv;
-const DRY_RUN = argv.includes("--dry-run") || /^(1|true|yes)$/i.test(process.env.CWS_DRY_RUN || "");
-const rest = argv.filter((a) => a !== "--dry-run");
+const DRY_RUN = process.argv.includes("--dry-run") || /^(1|true|yes)$/i.test(process.env.CWS_DRY_RUN || "");
+const [, , cmd, itemId, ...rest] = process.argv.filter((a) => a !== "--dry-run");
 
 function out(obj, code = 0) {
   process.stdout.write(JSON.stringify(obj, null, 2) + "\n");
@@ -50,11 +52,27 @@ function flag(name) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// ── AppleScript plumbing ────────────────────────────────────────────────────
+// ── Apple Events plumbing ────────────────────────────────────────────────────
 
-function osa(script, ...args) {
+// The Chrome the user signed in to, by process number. "Google Chrome" by name can also be a test browser that
+// another program started; macOS then sends commands to whichever it likes.
+let chrome = null;
+function userChrome() {
+  if (chrome) return chrome;
+  const pids = execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8", maxBuffer: 1 << 26 }).split("\n")
+    .filter((l) => /\/Google Chrome\.app\/Contents\/MacOS\/Google Chrome( |$)/.test(l) && !/--(headless|user-data-dir)/.test(l))
+    .map((l) => parseInt(l, 10));
+  if (pids.length !== 1) fail(pids.length ? "several-chromes" : "chrome-not-running", "Open Google Chrome and sign in to the CWS dashboard.");
+  return (chrome = pids[0]);
+}
+
+// Run JXA with `chrome` and `args` in scope. It returns a string.
+function osa(body, ...args) {
   try {
-    return execFileSync("osascript", ["-", ...args], { input: script, encoding: "utf8", timeout: 60_000 }).trim();
+    return execFileSync("osascript", ["-l", "JavaScript", "-", ...args], {
+      input: `function run(args) { const chrome = Application(${userChrome()}); ${body} }`,
+      encoding: "utf8", timeout: 60_000, stdio: ["pipe", "pipe", "pipe"],
+    }).trim();
   } catch (e) {
     const msg = String(e.stderr || e.message);
     if (/JavaScript.*(turned off|Apple Events)|-1723|not allowed/i.test(msg)) {
@@ -69,39 +87,34 @@ function osa(script, ...args) {
   }
 }
 
-// Find (or open) the dashboard tab for an item and section; returns nothing.
-function openTab(url, match) {
-  osa(`on run argv
-  set u to item 1 of argv
-  set m to item 2 of argv
-  tell application "Google Chrome"
-    if (count of windows) = 0 then make new window
-    repeat with w in windows
-      repeat with t in tabs of w
-        if URL of t contains m then
-          set URL of t to u
-          return "reused"
-        end if
-      end repeat
-    end repeat
-    tell front window to make new tab at end of tabs with properties {URL:u}
-    return "opened"
-  end tell
-end run`, url, match);
-}
+// A tab is named by its id ("tab:123") or by part of its address. `whose` asks each window once;
+// asking tab by tab takes seconds with many tabs open.
+const TAB = "tab:";
+const FIND = `const find = (name) => {
+  const own = name.startsWith("${TAB}");
+  for (const w of chrome.windows()) {
+    const t = w.tabs.whose(own ? { id: name.slice(${TAB.length}) } : { url: { _contains: name } })();
+    if (t.length) return t[0];
+  }
+};`;
+const OPEN = `const open = (url) => {
+  if (!chrome.windows.length) chrome.Window().make();
+  const w = chrome.windows[0], active = w.activeTabIndex(), t = chrome.Tab({ url });
+  w.tabs.push(t);
+  w.activeTabIndex = active;
+  return t;
+};`;
 
-// Run synchronous JS in the first tab whose URL contains `match`.
+// Show `url` in the tab whose address contains `match`, or in a new one.
+const openTab = (url, match) => osa(`${FIND} ${OPEN} const t = find(args[1]); if (t) t.url = args[0]; else open(args[0]);`, url, match);
+// A tab of our own, for pages that have no item in their address. Close it when done.
+const ownTab = (url) => TAB + osa(`${OPEN} return String(open(args[0]).id());`, url);
+const closeTab = (tab) => osa(`${FIND} find(args[0])?.close();`, tab);
+
+// Run synchronous JS in a tab. The braces give each call its own scope: all calls share one page,
+// and declaring the same `const` twice there fails without an error.
 function js(match, code) {
-  const res = osa(`on run argv
-  tell application "Google Chrome"
-    repeat with w in windows
-      repeat with t in tabs of w
-        if URL of t contains (item 1 of argv) then return execute t javascript (item 2 of argv)
-      end repeat
-    end repeat
-  end tell
-  return "__NO_TAB__"
-end run`, match, code);
+  const res = osa(`${FIND} const t = find(args[0]); return t ? String(t.execute({ javascript: args[1] })) : "__NO_TAB__";`, match, `{${code}\n}`);
   if (res === "__NO_TAB__") fail("dashboard-tab-missing");
   return res;
 }
@@ -111,12 +124,34 @@ function jsJSON(match, code) {
   try { return JSON.parse(raw); } catch { fail("bad-js-result", raw.slice(0, 300)); }
 }
 
+// Give a file to an <input type=file> in the page. `find` is an expression for the input.
+// Sent in pieces, because one osascript argument can't hold a large file.
+const MIME = { zip: "application/zip", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg" };
+function giveFile(match, find, path) {
+  const type = MIME[path.split(".").pop().toLowerCase()];
+  if (!type) fail("bad-file-type", path);
+  const b64 = readFileSync(path).toString("base64");
+  js(match, "window.__cws = ''");
+  for (let i = 0; i < b64.length; i += 400_000) js(match, `window.__cws += ${JSON.stringify(b64.slice(i, i + 400_000))}; ""`);
+  const r = jsJSON(match, `${H}
+    const input = ${find}; if (!input) return { error: 'no file input on the page' };
+    const bytes = Uint8Array.from(atob(window.__cws), (c) => c.charCodeAt(0)); delete window.__cws;
+    const box = new DataTransfer(); box.items.add(new File([bytes], ${JSON.stringify(basename(path))}, { type: ${JSON.stringify(type)} }));
+    input.files = box.files; input.dispatchEvent(new Event('change', { bubbles: true }));
+    return { bytes: bytes.length };`);
+  if (r.error) fail(r.error, path);
+  return r.bytes;
+}
+
 // ── Dashboard model ─────────────────────────────────────────────────────────
 
 let publisher = null;
 
 async function ensurePublisher() {
   if (publisher) return publisher;
+  const open = osa(`return chrome.windows().flatMap((w) => w.tabs.whose({ url: { _contains: "/webstore/devconsole/" } }).url()).join(" ");`);
+  publisher = open.match(/\/devconsole\/([0-9a-f-]{36})/)?.[1] ?? null;
+  if (publisher) return publisher; // without taking over a tab that someone is using
   openTab(DEVCONSOLE, "/webstore/devconsole");
   for (let i = 0; i < 30; i++) {
     await sleep(1000);
@@ -124,7 +159,7 @@ async function ensurePublisher() {
     const m = loc.match(/\/devconsole\/([0-9a-f-]{36})/);
     if (m) return (publisher = m[1]);
   }
-  const loc = osa(`tell application "Google Chrome" to return URL of active tab of front window`);
+  const loc = osa(`return chrome.windows[0].activeTab.url();`);
   if (/accounts\.google\.com/.test(loc)) fail("not-signed-in", "Sign in to the Chrome Web Store dashboard in Chrome, then re-run.");
   fail("publisher-not-found", loc);
 }
@@ -159,7 +194,17 @@ const $field = (label) => [...document.querySelectorAll('input[type=text],input[
 const $set = (el, v) => { const p = Object.getPrototypeOf(el);
   Object.getOwnPropertyDescriptor(p, 'value').set.call(el, v);
   for (const ev of ['input', 'change', 'blur']) el.dispatchEvent(new Event(ev, { bubbles: true })); };
+const $named = (type, name) => [...document.querySelectorAll('input[type=' + type + ']')].find(e => {
+  const by = document.getElementById((e.getAttribute('aria-labelledby') || '').split(' ')[0]);
+  return [e.ariaLabel, by && by.innerText.split('\\n')[0]].some(t => t && t.trim() === name); });
+const $options = (label) => [...document.querySelectorAll('[role=listbox]')].find(e => e.ariaLabel === label);
+const $chosen = (label) => $options(label)?.querySelector('[aria-selected=true]')?.innerText.trim();
 const $status = () => ((document.body.innerText.match(/Status:\\s*([^\\n]+)/) || [])[1] || '').trim();
+const $section = (title) => { // the smallest block that starts with this title and has a file input
+  const input = [...document.querySelectorAll('input[type=file]')].find(e => { let n = e;
+    while ((n = n.parentElement)) { const t = n.innerText.trim(); if (t.startsWith(title)) return true; if (t.length > 400) return false; } });
+  let n = input; while (n && !n.innerText?.trim().startsWith(title)) n = n.parentElement;
+  return n && { input, pictures: n.querySelectorAll('img[src^="https:"]').length, remove: [...n.querySelectorAll('[aria-label^="Remove image"]')].filter(b => b.offsetWidth) }; };
 const $dialog = (needle) => [...document.querySelectorAll('[role=dialog],[role=alertdialog]')].find(d => d.innerText.includes(needle));
 `;
 
@@ -196,10 +241,62 @@ async function main() {
 
   switch (cmd) {
     case "doctor": {
-      const running = osa(`tell application "System Events" to (name of processes) contains "Google Chrome"`);
-      if (running !== "true") fail("chrome-not-running", "Open Google Chrome and sign in to the CWS dashboard.");
       const pub = await ensurePublisher();
       out({ ok: true, publisher: pub, note: "Chrome accepts JavaScript from Apple Events and the dashboard is signed in." });
+    }
+
+    case "create": {
+      const zip = itemId;
+      if (!zip?.endsWith(".zip")) fail("usage", "create <zip>");
+      const home = ownTab(`${DEVCONSOLE}/${await ensurePublisher()}`);
+      let open;
+      for (let i = 0; i < 20 && !open; i++) {
+        await sleep(500);
+        open = js(home, `${H} (() => { const b = [...document.querySelectorAll('button')].find(b => /New item$/.test(b.innerText.trim())); if (b) b.click(); return b ? "1" : ""; })()`);
+      }
+      if (!open) fail("no-new-item-button");
+      await sleep(1500);
+      if (DRY_RUN) {
+        closeTab(home);
+        out({ ok: true, dryRun: true, would: `upload ${zip} as a new item` });
+      }
+      const bytes = giveFile(home, `$dialog('Add new item')?.querySelector('input[type=file]')`, zip);
+      for (let i = 0; i < 60; i++) {
+        await sleep(1000);
+        const id = js(home, "location.pathname").match(/\/([a-p]{32})\//)?.[1];
+        if (id) out({ ok: true, itemId: id, bytes });
+      }
+      fail("upload-did-not-finish", js(home, `${H} $dialog('Add new item')?.innerText || document.body.innerText.slice(0, 400)`));
+    }
+
+    case "fill": {
+      out({ ok: true, itemId, ...(await fill(rest[0] || "store/listing.json")) });
+    }
+
+    case "add-me-as-tester": {
+      // The testers of private items belong to the publisher account, not to an item.
+      const url = `${DEVCONSOLE}/${await ensurePublisher()}/settings`;
+      const tab = ownTab(url);
+      const read = () => jsJSON(tab, `${H} const f = $field('Trusted tester accounts');
+        const me = [...document.querySelectorAll('[aria-label^="Google Account:"]')].map(e => e.ariaLabel.match(/\\(([^)]+@[^)]+)\\)/)?.[1]).find(Boolean);
+        return { ready: !!f && !!me && location.pathname.endsWith('/settings'), me, testers: f ? f.value.split(/[\\s,]+/).filter(Boolean) : [] };`);
+      const load = async () => {
+        for (let i = 0; i < 30; i++) { await sleep(700); const r = read(); if (r.ready) return r; }
+        fail("settings-did-not-load");
+      };
+      const before = await load();
+      const done = (r) => { closeTab(tab); out(r); };
+      if (before.testers.includes(before.me)) done({ ok: true, changed: false, testers: before.testers.length });
+      if (DRY_RUN) done({ ok: true, dryRun: true, would: "add the signed-in account to the testers" });
+      js(tab, `${H} $set($field('Trusted tester accounts'), ${JSON.stringify([...before.testers, before.me].join(", "))}); ""`);
+      await sleep(1000);
+      const saved = js(tab, `${H} (() => { const b = $btn('Save changes'); if (!b || b.disabled) return "0"; b.click(); return "1"; })()`);
+      if (saved !== "1") fail("save-disabled", "settings");
+      await sleep(4000);
+      js(tab, `location.reload(); ""`);
+      await sleep(2000);
+      const after = await load();
+      done({ ok: after.testers.includes(after.me), changed: true, testers: after.testers.length });
     }
 
     case "status": {
@@ -338,6 +435,96 @@ async function main() {
     default:
       fail("usage", "doctor | status | get | set | cancel-review | save | submit | js   (see header of this file)");
   }
+}
+
+// Fill every tab of a listing from one JSON file, then read back what the server kept.
+async function fill(file) {
+  const L = JSON.parse(readFileSync(file, "utf8"));
+  const description = readFileSync(L.description, "utf8").trim();
+  const pictures = [["Store icon", [L.icon]], ["Screenshots", L.screenshots], ["Small promo tile", [L.smallTile]], ["Marquee promo tile", [L.marquee]]];
+  for (const path of pictures.flatMap(([, paths]) => paths)) readFileSync(path);
+
+  const fields = (values) => {
+    const r = jsJSON(MATCH(), `${H} for (const [label, value] of ${JSON.stringify(Object.entries(values))}) {
+      const f = $field(label); if (!f) return { error: 'no field: ' + label }; $set(f, value); } return {};`);
+    if (r.error) fail(r.error);
+  };
+  const tick = (type, name, on) => {
+    const r = jsJSON(MATCH(), `${H} const e = $named(${JSON.stringify(type)}, ${JSON.stringify(name)});
+      if (!e) return { error: 'no ${type}: ' + ${JSON.stringify(name)} }; if (e.checked !== ${on}) e.click(); return { on: e.checked };`);
+    if (r.error) fail(r.error);
+    if (r.on !== on) fail("did-not-change", name);
+  };
+  const choose = async (label, option) => {
+    const r = jsJSON(MATCH(), `${H} const list = $options(${JSON.stringify(label)});
+      const o = list && [...list.querySelectorAll('[role=option]')].find(o => o.innerText.trim() === ${JSON.stringify(option)});
+      if (!o) return { error: 'no such option', options: list && [...list.querySelectorAll('[role=option]')].map(o => o.innerText.trim()) };
+      list.closest('[jscontroller]').querySelector('[role=combobox]')?.click(); o.click(); return {};`);
+    if (r.error) fail(`${label}: ${r.error}`, r.options);
+    await sleep(500);
+  };
+  const save = async (section, read) => {
+    for (let i = 0; ; i++) { // it is off for a moment after an upload
+      const on = js(MATCH(), `${H} (() => { const b = $btn('Save draft'); if (!b || b.disabled) return "0"; b.click(); return "1"; })()`);
+      if (on === "1") break;
+      if (i === 20) fail("save-disabled", section);
+      await sleep(700);
+    }
+    await sleep(5000);
+    await gotoItem(section);
+    await sleep(1500);
+    return jsJSON(MATCH(), `${H} ${read}`);
+  };
+
+  await gotoItem("edit");
+  await sleep(1500);
+  const { status, locked } = readListing();
+  if (locked) fail("listing-locked", `Status "${status}": run cancel-review first.`);
+  if (DRY_RUN) return { dryRun: true, status, would: "replace every field and picture with these", listing: { ...L, description } };
+  fields({ Description: description, "Homepage URL": L.homepage, "Support URL": L.support });
+  await choose("Category", L.category);
+  await choose("Language", L.language);
+  const count = (title) => jsJSON(MATCH(), `${H} return $section(${JSON.stringify(title)})?.pictures ?? -1;`);
+  // A dialog ignores clicks until it has opened, which is slow in a background tab: `nudge` runs on every look.
+  const settle = async (title, n, nudge = "") => {
+    for (let i = 0; i < 40; i++) {
+      await sleep(700);
+      if (count(title) === n) return;
+      if (nudge) js(MATCH(), `${H} ${nudge} ""`);
+    }
+    fail("pictures-did-not-settle", `${title}: expected ${n}`);
+  };
+  for (const [title, paths] of pictures) {
+    for (let n = count(title); n > 0; n--) { // replace what is there
+      js(MATCH(), `${H} $section(${JSON.stringify(title)}).remove[0].click(); ""`);
+      await settle(title, n - 1, `[...$dialog('Remove Image')?.querySelectorAll('button') ?? []].find(b => b.innerText.trim() === 'Remove')?.click();`);
+    }
+    for (const [i, path] of paths.entries()) {
+      giveFile(MATCH(), `$section(${JSON.stringify(title)})?.input`, path);
+      await settle(title, i + 1);
+    }
+  }
+  const listing = await save("edit", `return { description: document.querySelector('textarea').value.length, category: $chosen('Category'), language: $chosen('Language'),
+    homepage: $field('Homepage URL').value, support: $field('Support URL').value,
+    pictures: ${JSON.stringify(pictures.map(([t]) => t))}.map(t => [t, $section(t)?.pictures ?? null]) };`);
+
+  await gotoItem("privacy");
+  await sleep(1500);
+  fields({ "Single purpose description": L.singlePurpose, ...L.justifications, "Privacy policy URL": L.privacyPolicy });
+  const boxes = jsJSON(MATCH(), `${H} return [...document.querySelectorAll('input[type=checkbox]')].map(e => (e.ariaLabel || '').trim());`);
+  const certificates = boxes.filter((b) => b.startsWith("I do not "));
+  const kinds = boxes.filter((b) => b && !certificates.includes(b));
+  for (const kind of L.dataCollected) if (!kinds.includes(kind)) fail(`no such data type: ${kind}`, kinds);
+  for (const kind of kinds) tick("checkbox", kind, L.dataCollected.includes(kind));
+  for (const c of certificates) tick("checkbox", c, L.certifyLimitedUse === true);
+  const privacy = await save("privacy", `return { ticked: [...document.querySelectorAll('input[type=checkbox]:checked')].map(e => e.ariaLabel.trim()),
+    singlePurpose: $field('Single purpose description').value, policy: $field('Privacy policy URL').value };`);
+
+  await gotoItem("distribution");
+  await sleep(1500);
+  tick("radio", L.visibility, true);
+  const distribution = await save("distribution", `return { visibility: ['Public', 'Unlisted', 'Private'].find(v => $named('radio', v)?.checked) };`);
+  return { listing, privacy, distribution };
 }
 
 async function cancelReview() {

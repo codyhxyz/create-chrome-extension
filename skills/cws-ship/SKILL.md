@@ -60,6 +60,9 @@ The CWS API uploads and publishes packages. Everything else in the developer das
 ```bash
 D="<this skill's base directory>/scripts/cws-dashboard.mjs"
 node "$D" doctor                                   # mutates: no. once per session: macOS, Chrome, JS-from-Apple-Events, signed in
+node "$D" create  <zip>                            # mutates: REMOTE. first submission: makes the item, prints its itemId
+node "$D" fill    <itemId> [store/listing.json]    # mutates: REMOTE. every field and picture on all three tabs; saves; reads back
+node "$D" add-me-as-tester                         # mutates: REMOTE. needed once per account before a Private item can be installed
 node "$D" status  <itemId>                         # mutates: no. status ("Pending review", "Published - public", ...), locked?, versions
 node "$D" get     <itemId>                         # mutates: no. description, homepage, support, promo video, blockers
 node "$D" set     <itemId> --description-file f [--homepage url] [--support url] [--cancel-review]
@@ -74,11 +77,34 @@ Every command prints one JSON object (`ok`, plus `error` and `hint` on failure).
 
 **Rules.**
 - **Never tell the user to "open the dashboard and …" for anything this script covers.** Run it. Handing dashboard work back is the failure mode this section exists to prevent.
-- **Browser-automation extensions cannot do this.** Chrome blocks every extension (Claude in Chrome included) from `chrome.google.com/webstore`. Don't try, and don't conclude it's impossible: AppleScript `execute javascript` is not an extension and works.
+- **Browser-automation extensions cannot do this.** Chrome blocks every extension (Claude in Chrome included) from `chrome.google.com/webstore`. Don't try, and don't conclude it's impossible: Apple Events are not an extension and work.
 - **The listing is read-only while a submission is in review** ("You may not edit or publish an item that is in review"). `set --cancel-review` cancels the review first; the uploaded package stays in the draft. Then `save` and `submit`, so package and listing go through one review.
 - **Uploading a package right after editing the listing, or the reverse, can lock you out.** `npm run ship` submits for review, which locks the listing. Make listing edits first (`set` → `save`), then ship; or ship, then `set --cancel-review` → `save` → `submit`.
 - **If `doctor` fails:** `chrome-js-from-apple-events-off` → tell the user the one menu item to toggle (View › Developer › Allow JavaScript from Apple Events), then continue. `not-signed-in` → ask them to sign in once. `macos-only` → fall back to telling the user the exact field values to paste.
-- **Not covered yet:** uploading images (screenshots, promo tiles) and zips through the dashboard. Zips go through the API (`npm run ship`); images are the one thing the user still drags in.
+- **First submission:** `create` → `fill` → `submit`. For a private test release, set `"visibility": "Private"` and run `add-me-as-tester`. Private items get the same review as public ones. To go public later: change `visibility`, `fill`, `submit`.
+- **New versions** of an existing item go through the API (`npm run ship`). Without API secrets, there is no dashboard command for that yet.
+- **`fill` declares things in the user's name:** the data-use boxes and the Limited Use certification. Show the user `dataCollected` and `certifyLimitedUse` in Phase C, and check them against the privacy policy.
+
+`store/listing.json`, with paths relative to the extension's folder:
+
+```json
+{
+  "description": "store/listing-description.txt",
+  "category": "Tools", "language": "English",
+  "homepage": "https://…", "support": "https://…",
+  "icon": ".output/chrome-mv3/icons/128.png",
+  "screenshots": [".output/screenshots/one.png"],
+  "smallTile": ".output/promo-tiles/small.png", "marquee": ".output/promo-tiles/marquee.png",
+  "singlePurpose": "…",
+  "justifications": { "Host permission justification": "…" },
+  "dataCollected": ["Website content"],
+  "certifyLimitedUse": true,
+  "privacyPolicy": "https://…",
+  "visibility": "Private"
+}
+```
+
+`justifications` has one entry per field the Privacy tab shows, named as it is there (`"storage justification"`, …). `dataCollected` uses the tab's own names. A wrong name fails and lists the right ones.
 
 ---
 
@@ -255,7 +281,7 @@ Wait for explicit confirmation (`patch`, `minor`, `major`). Then run the corresp
 
 > CWS API secrets aren't configured (`CWS_EXTENSION_ID`, `CWS_CLIENT_ID`, `CWS_CLIENT_SECRET`, `CWS_REFRESH_TOKEN`). Without them, I can't verify your version against the live store or auto-publish. Pick:
 >
-> **(a) Proceed without the API.** I'll run `npm run check:cws:ship && wxt zip` to produce `.output/<name>-chrome.zip`. You upload that one file in the dashboard; I fill and submit everything else there.
+> **(a) Proceed without the API.** I'll run `npm run check:cws:ship && wxt zip` to produce `.output/<name>-chrome.zip`. For a first submission I create the item, fill it in and submit it through the dashboard. For an update, you upload that one file and I do the rest.
 > **(b) Configure secrets first.** See `docs/06-keepalive-publish.md` for the 4-secret OAuth walkthrough. Come back when it's set up.
 > **(c) Cancel.**
 
@@ -448,9 +474,9 @@ If CWS secrets aren't configured and the user picked option (a) in Phase B, the 
 
    > Zip produced at `.output/<name>-chrome.zip`.
    >
-   > Two things only you can do, because they're file uploads: in the dashboard, upload this zip (or "+ New item" for a first submission), and drag in the PNGs from `.output/screenshots/`. Tell me when that's done and I'll do the rest.
+   For an update without API secrets, the user uploads this zip on the item's Package tab. For a first submission, nobody drags anything.
 
-5. When the user says the uploads are done, do the rest yourself with `cws-dashboard.mjs`: `set` the detailed description (from `cws-content`'s output) and URLs, fill the Privacy tab with `js <itemId> privacy` (privacy policy URL, data-usage checkboxes, Limited Use certification, using `store/PRIVACY.md` as the source of truth), `save`, `submit`, then `status`.
+5. Write `store/listing.json`, then run `create` (first submission only), `fill`, `submit` and `status` yourself with `cws-dashboard.mjs`.
 6. Do NOT run `npm run ship` in this path — it will fail at `publish-cws` without secrets.
 
 ---
@@ -524,21 +550,21 @@ Then `save` and `submit`.
 **Why it's surprising.** If `npm run check:cws:ship` was green before submission, the local manifest has a name/description/icons/screenshots. So Yellow Zinc post-submission usually means one of:
 
 1. **The CWS dashboard fields are blank even though the manifest isn't.** The manifest auto-populates the dashboard on FIRST upload only — subsequent uploads don't overwrite the dashboard. If someone manually blanked a field in the dashboard, the manifest won't re-fill it.
-2. **Screenshots weren't uploaded to the dashboard.** Remember: the factory's `npm run screenshots` produces PNGs in `.output/screenshots/`, but the user must **drag-and-drop them to the dashboard** — there's no API for screenshot upload.
+2. **Screenshots weren't uploaded to the dashboard.** Remember: the factory's `npm run screenshots` produces PNGs in `.output/screenshots/`, and `cws-dashboard.mjs fill` puts them in the dashboard. If that step was skipped, the listing has none.
 3. **Listing drift** — the `listing-drift` validator rule was warn-severity and got ignored, and the live listing is actually missing something the local manifest has.
 
 **Response to user.**
 
 > Rejected for **listing fields blank / insufficient (Yellow Zinc)**. This shouldn't happen after a green ship validator — so let's diagnose which of three things went wrong:
 >
-> 1. **Did you upload screenshots to the dashboard?** `npm run screenshots` generates PNGs in `.output/screenshots/`, but there's no API for screenshot upload. You drag them in. If the dashboard shows zero screenshots, that's your culprit.
+> 1. **Did you upload screenshots to the dashboard?** `npm run screenshots` generates PNGs in `.output/screenshots/`, and `fill` uploads them. If the dashboard shows zero screenshots, that's your culprit.
 > 2. **Are the dashboard fields populated?** I'm reading the Store listing tab now (`cws-dashboard.mjs get <itemId>`). Checking:
 >    - Detailed description (dashboard-only; not in manifest). If blank, I'll fill it with `set`.
 >    - Category.
 >    - Language.
 >    - Screenshots (1-5) — required.
 >    - **Small promo tile (440×280) and Marquee promo tile (1400×560)** — CWS marks these optional, but Google's Featured-badge automation treats a missing tile as an incomplete listing. Ship both. Invoke `/cws-screens` → Step 7 if you haven't produced them.
->    - Text fields that are blank, I fill (`set` → `save` → `submit`). Screenshots and tiles are the only part you drag in.
+>    - Anything blank, pictures included, I fill (`fill` → `submit`).
 > 3. **Is there drift between manifest and dashboard?** Let me re-run the ship validator now — if `listing-drift` fires as a warning, we know the manifest and dashboard disagree. (Triggering that check explicitly.)
 
 After re-running the validator, if `listing-drift` surfaces, walk the user through the Phase A.3 decision (local authoritative vs. dashboard authoritative). This recipe effectively re-opens Phase A on the drift rule.
@@ -771,7 +797,7 @@ Output:
 Skill says:
 
 > CWS API secrets aren't configured. Pick:
-> **(a) Proceed without the API.** I'll produce `.output/review-radar-chrome.zip`. You upload that one file; I do the rest in the dashboard.
+> **(a) Proceed without the API.** I'll produce `.output/review-radar-chrome.zip`. I create the item, fill it in and submit it through the dashboard.
 > **(b) Configure secrets first.** See `docs/06-keepalive-publish.md`.
 > **(c) Cancel.**
 
@@ -812,11 +838,7 @@ Skill says:
 
 > Zip produced at `.output/review-radar-chrome.zip`.
 >
-> Two uploads only you can do: in the dashboard, "+ New item" and upload this zip, then drag in the 5 PNGs from `.output/screenshots/`. Tell me when that's done.
-
-User: "done."
-
-Skill runs `cws-dashboard.mjs doctor`, then `set <itemId> --description-file <cws-content's detailed description>`, fills the Privacy tab via `js <itemId> privacy` (policy URL from `links.privacy`, data-usage boxes, Limited Use certification), `save`, `submit`, `status`:
+Skill writes `store/listing.json`, then runs `cws-dashboard.mjs doctor`, `create <zip>`, `fill <itemId>`, `submit <itemId>`, `status <itemId>`:
 
 > Submitted. Status: Pending review (auto-publish on). I'll read the status whenever you ask.
 
@@ -837,7 +859,7 @@ B. version-sync skipped (no secrets)
    ↓ user picks manual
 C. summary + confirm
    ↓ user confirms
-D. `npm run zip` → user uploads zip + PNGs → skill fills listing/privacy, saves, submits via cws-dashboard.mjs
+D. `npm run zip` → skill creates the item, fills every tab and submits via cws-dashboard.mjs
 ```
 
 If the user had CWS secrets configured, Phase D would instead run `npm run ship` end-to-end and reach a `live` / `in-review` / `rejected` terminal state.
@@ -863,5 +885,5 @@ If the user had CWS secrets configured, Phase D would instead run `npm run ship`
 - Does not re-implement validator rules. If you're tempted to inline a rule check here, stop — that logic lives in `scripts/validate-cws.ts`.
 - Does not silently bump the version. `npm version patch` runs only on explicit user confirmation.
 - Does not retry submissions automatically. On `failed` / `timeout` / `rejected`, offer the user a retry; don't loop.
-- Does not upload files through the dashboard UI. Screenshots, promo tiles, and (without API secrets) the zip are dragged in by the user. Every other dashboard field it sets itself with `scripts/cws-dashboard.mjs`.
+- Does not upload a new version of an existing item through the dashboard. That goes through the API.
 - Does not invent rejection codes or fix recipes for rejections it doesn't understand. Use Recipe R-unknown.
