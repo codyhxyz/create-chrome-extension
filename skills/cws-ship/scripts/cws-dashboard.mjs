@@ -20,11 +20,12 @@
 //   node cws-dashboard.mjs set           <itemId> [--description-file f] [--homepage url] [--support url] [--cancel-review]
 //   node cws-dashboard.mjs cancel-review <itemId>
 //   node cws-dashboard.mjs save          <itemId>
-//   node cws-dashboard.mjs submit        <itemId> [--no-auto-publish]
+//   node cws-dashboard.mjs submit        <itemId> [--no-auto-publish] [--change-visibility]
 //   node cws-dashboard.mjs js            <itemId> <tab> <file|->     tab: edit | package | privacy | distribution
 //
 // `set` only fills the form. Follow it with `save`, then `submit` when the
-// change should go live.
+// change should go live. `submit` needs --change-visibility when the item becomes
+// public, unlisted or private with it.
 //
 // Read-only: doctor, status, watch, get. The rest change things (js runs arbitrary
 // code, so assume it does). Add --dry-run (or CWS_DRY_RUN=1) to read the page
@@ -253,14 +254,30 @@ function readListing() {
 // Newest first: the draft, then what is published. Needs the package tab.
 const versions = () => jsJSON(MATCH(), `return [...document.body.innerText.matchAll(/Version\\s+(\\d+(?:\\.\\d+){0,3})/g)].map(m => m[1]);`);
 
+// What the open dialogs say. A closed one can stay in the page, but is not drawn.
+const dialogs = () => jsJSON(MATCH(), `return [...document.querySelectorAll('[role=dialog],[role=alertdialog]')]
+  .filter(d => d.getClientRects().length).map(d => d.innerText.trim()).join('\\n');`);
+
+// The same, once it matches, or else after 15 seconds.
+async function dialogsSaying(expected) {
+  let said = "";
+  for (let i = 0; i < 15 && !expected.test(said); i++) {
+    await sleep(1000);
+    said = dialogs();
+  }
+  return said;
+}
+
 // The status after a click that should change it. An open page can keep showing the old one, so load it again.
 async function newStatus(changed) {
+  await sleep(5000);
+  const said = dialogs(); // loading the page closes them
   for (let i = 0; ; i++) {
-    await sleep(5000);
     await gotoItem("edit");
     const status = js(MATCH(), `${H} $status()`);
     if (changed(status)) return status;
-    if (i === 4) fail("status-did-not-change", `Still "${status}". Check it with status before trying again.`);
+    if (i === 4) fail("status-did-not-change", `Still "${status}". ${said && `A dialog said: "${said}" `}Check it with status before trying again.`);
+    await sleep(5000);
   }
 }
 
@@ -459,7 +476,8 @@ async function main() {
           return { status: $status(), submitEnabled: !!b && !b.disabled,
             blockers: b && b.disabled ? [...document.body.innerText.matchAll(/[^\\n]*(?:required|must|missing|may not)[^\\n]*/gi)].map(m=>m[0]).slice(0,6) : [] };`);
         out({ ok: s.submitEnabled, dryRun: true, itemId, autoPublish: auto, ...s,
-          would: s.submitEnabled ? "click Submit for review and confirm the dialog" : "fail: Submit for review is disabled" }, s.submitEnabled ? 0 : 1);
+          would: s.submitEnabled ? "click Submit for review and confirm the dialog" : "fail: Submit for review is disabled",
+          note: "A dry run can't see whether the item's visibility would change. If it would, submit stops unless it has --change-visibility." }, s.submitEnabled ? 0 : 1);
       }
       const r = jsJSON(MATCH(), `${H}
         const b = $btn('Submit for review'); if (!b) return { error: 'no Submit for review button' };
@@ -467,15 +485,30 @@ async function main() {
         b.click(); return { clicked: true };`);
       if (r.error) fail(r.error, r.blockers);
       await sleep(2500);
-      const c = jsJSON(MATCH(), `${H}
-        const d = $dialog('for review?'); if (!d) return { error: 'no confirmation dialog' };
-        const cb = d.querySelector('input[type=checkbox]');
+      const confirm = (dialog) => {
+        const c = jsJSON(MATCH(), `${H}
+          const d = $dialog(${JSON.stringify(dialog)}); if (!d) return { error: 'no confirmation dialog' };
+          const go = [...d.querySelectorAll('button')].find(b => /^submit for review$/i.test(b.innerText.trim()));
+          if (!go) return { error: 'no confirm button' };
+          go.click(); return {};`);
+        if (c.error) fail(c.error, dialogs());
+      };
+      const autoPublish = jsJSON(MATCH(), `${H}
+        const cb = $dialog('for review?')?.querySelector('input[type=checkbox]');
         if (cb && cb.checked !== ${auto}) cb.click();
-        const go = [...d.querySelectorAll('button')].find(b => /^submit for review$/i.test(b.innerText.trim()));
-        if (!go) return { error: 'no confirm button' };
-        go.click(); return { autoPublish: cb ? cb.checked : null };`);
-      if (c.error) fail(c.error);
-      out({ ok: true, itemId, status: await newStatus((s) => /pending/i.test(s)), autoPublish: c.autoPublish });
+        return cb?.checked;`);
+      confirm("for review?");
+      // If the visibility changes too, the store asks once more.
+      const said = await dialogsSaying(/visibility will change|was submitted for review/i);
+      if (/visibility will change/i.test(said)) {
+        if (!rest.includes("--change-visibility")) {
+          fail("visibility-would-change", `Nothing was submitted. The store says: "${said}" If that is what the user wants, run submit with --change-visibility.`);
+        }
+        await sleep(2500);
+        confirm("visibility will change");
+        await dialogsSaying(/was submitted for review/i);
+      }
+      out({ ok: true, itemId, status: await newStatus((s) => /pending/i.test(s)), autoPublish });
     }
 
     case "js": {

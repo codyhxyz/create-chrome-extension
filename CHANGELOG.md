@@ -1,3 +1,9 @@
+## [0.5.1] — 2026-12-31
+
+### Fixed
+- **`submit` can take a private item public.** When the visibility changes, the store asks a second time, and `submit` didn't answer. It now does with `--change-visibility`. Without the flag it stops, submits nothing, and quotes the store's question.
+- When `submit` or `cancel-review` gives up, the error quotes any dialog that is open.
+
 ## [0.5.0] — 2026-12-31
 
 ### Added

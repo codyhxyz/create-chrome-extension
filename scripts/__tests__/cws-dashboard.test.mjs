@@ -59,8 +59,14 @@ function visit(address) {
     <button>Save draft</button><button ${off(inReview())}>Submit for review</button><button>more_vert</button>`);
   // None of these change the open page, as with an update of a published item.
   edit.on("Save draft", () => { store.description = edit.window.document.querySelector("textarea").value; });
+  const submitted = () => { store.status = "Pending review"; edit.dialog("Your extension was submitted for review <button>OK</button>", {}); };
   edit.on("Submit for review", () => edit.dialog("Submit for review? <input type=checkbox checked><button>Submit for review</button>", {
-    click: ({ target }) => { if (target.tagName === "BUTTON" && store.obeys) store.status = "Pending review"; },
+    click: ({ target }) => {
+      if (target.tagName !== "BUTTON") return;
+      target.parentElement.hidden = true;
+      if (store.asks) edit.dialog(`${store.asks} <button>Edit item</button><button>Submit for review</button>`, { click: submitted });
+      else if (store.obeys) submitted();
+    },
   }));
   edit.on("more_vert", () => edit.dialog("<li role=menuitem>Cancel review</li>", {
     click: () => edit.dialog("Do you want to cancel the review? <button>Cancel review</button>", {
@@ -73,9 +79,10 @@ function visit(address) {
 function page(url, body) {
   const dom = new JSDOM(body, { url, runScripts: "outside-only" });
   const { document, HTMLElement } = dom.window;
-  // jsdom has no layout, so no innerText, and no DataTransfer.
+  // jsdom has no layout, so no innerText and no boxes, and no DataTransfer.
   const text = (n) => (n.nodeType === 3 ? n.data.trim() : `${[...n.childNodes].map(text).join("")}\n`);
   Object.defineProperty(HTMLElement.prototype, "innerText", { get() { return text(this).replace(/\n+/g, "\n").trim(); } });
+  HTMLElement.prototype.getClientRects = function () { return this.closest("[hidden]") ? [] : [{}]; };
   dom.window.DataTransfer = class { files = []; items = { add: (file) => this.files.push(file) }; };
   dom.on = (label, onClick) => [...document.querySelectorAll("button")].find((b) => b.innerText.endsWith(label)).addEventListener("click", onClick);
   dom.dialog = (html, handlers) => {
@@ -199,6 +206,24 @@ test("submit and cancel-review fail when the store did not follow", async () => 
   store.status = "Pending review";
   const cancelled = await run("cancel-review", ITEM);
   assert.deepEqual([cancelled.code, cancelled.error], [1, "status-did-not-change"]);
+});
+
+test("submit changes the visibility only when told to", async () => {
+  store.asks = "Published visibility changing. Your item's visibility will change after the submission is live. It will become public.";
+  assert.match((await run("submit", ITEM, "--dry-run")).note, /--change-visibility/);
+  const stopped = await run("submit", ITEM);
+  assert.deepEqual([stopped.code, stopped.error, store.status], [1, "visibility-would-change", "Published - public"]);
+  assert.match(stopped.hint, /It will become public\..*--change-visibility/s);
+  const r = await run("submit", ITEM, "--change-visibility");
+  assert.deepEqual([r.ok, r.status, r.autoPublish], [true, "Pending review", true]);
+});
+
+test("submit leaves a dialog it does not know alone, and quotes it", async () => {
+  store.asks = "Your account needs attention.";
+  const r = await run("submit", ITEM, "--change-visibility");
+  assert.deepEqual([r.code, r.error, store.status], [1, "status-did-not-change", "Published - public"]);
+  assert.match(r.hint, /A dialog said: "Your account needs attention\./);
+  assert.doesNotMatch(r.hint, /for review\?/); // the first dialog, closed by then
 });
 
 test("upload replaces the package and reads the version back", async () => {
