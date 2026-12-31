@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Drive the Chrome Web Store developer dashboard in the user's own, signed-in
-// Chrome. Covers what the CWS API cannot: creating an item, the listing and its
-// pictures, the Privacy tab, visibility, testers, review status, cancelling a
-// review, saving and submitting.
+// Chrome. No API credentials needed. Covers what the CWS API cannot (creating an
+// item, the listing and its pictures, the Privacy tab, visibility, testers,
+// review status, cancelling a review) and what it can: new versions, submitting.
 //
 // Why Apple Events: browser-automation extensions (Claude in Chrome included)
 // are blocked from chrome.google.com/webstore by Chrome itself. Chrome's
@@ -11,9 +11,11 @@
 // Usage (every command prints one JSON object):
 //   node cws-dashboard.mjs doctor
 //   node cws-dashboard.mjs create        <zip>                      a new item; prints its itemId
+//   node cws-dashboard.mjs upload        <itemId> <zip>             a new version of an item, as its draft
 //   node cws-dashboard.mjs fill          <itemId> [listing.json]    every field and picture of all tabs, saved and read back
 //   node cws-dashboard.mjs add-me-as-tester                         private items are visible only to the account's testers
 //   node cws-dashboard.mjs status        <itemId>
+//   node cws-dashboard.mjs watch         <itemId>                   status every 30 minutes, until the review is over
 //   node cws-dashboard.mjs get           <itemId>
 //   node cws-dashboard.mjs set           <itemId> [--description-file f] [--homepage url] [--support url] [--cancel-review]
 //   node cws-dashboard.mjs cancel-review <itemId>
@@ -22,19 +24,19 @@
 //   node cws-dashboard.mjs js            <itemId> <tab> <file|->     tab: edit | package | privacy | distribution
 //
 // `set` only fills the form. Follow it with `save`, then `submit` when the
-// change should go live. New versions of an existing item go through the CWS API.
+// change should go live.
 //
-// Read-only: doctor, status, get. The rest change things (js runs arbitrary
+// Read-only: doctor, status, watch, get. The rest change things (js runs arbitrary
 // code, so assume it does). Add --dry-run (or CWS_DRY_RUN=1) to read the page
 // and report what a command would do, without filling or clicking.
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 
 const DEVCONSOLE = "https://chrome.google.com/webstore/devconsole";
 const DRY_RUN = process.argv.includes("--dry-run") || /^(1|true|yes)$/i.test(process.env.CWS_DRY_RUN || "");
-const [, , cmd, itemId, ...rest] = process.argv.filter((a) => a !== "--dry-run");
+const [, , cmd, itemId = "", ...rest] = process.argv.filter((a) => a !== "--dry-run");
 
 function out(obj, code = 0) {
   process.stdout.write(JSON.stringify(obj, null, 2) + "\n");
@@ -105,23 +107,31 @@ const OPEN = `const open = (url) => {
   return t;
 };`;
 
-// Show `url` in the tab whose address contains `match`, or in a new one.
-const openTab = (url, match) => osa(`${FIND} ${OPEN} const t = find(args[1]); if (t) t.url = args[0]; else open(args[0]);`, url, match);
+// Show `url` in the tab whose address contains `match`, or in a new one, and return the tab's name.
+const openTab = (url, match) => TAB + osa(`${FIND} ${OPEN} let t = find(args[1]); if (t) t.url = args[0]; else t = open(args[0]); return String(t.id());`, url, match);
 // A tab of our own, for pages that have no item in their address. Close it when done.
 const ownTab = (url) => TAB + osa(`${OPEN} return String(open(args[0]).id());`, url);
 const closeTab = (tab) => osa(`${FIND} find(args[0])?.close();`, tab);
 
-// Run synchronous JS in a tab. The braces give each call its own scope: all calls share one page,
-// and declaring the same `const` twice there fails without an error.
-function js(match, code) {
-  const res = osa(`${FIND} const t = find(args[0]); return t ? String(t.execute({ javascript: args[1] })) : "__NO_TAB__";`, match, `{${code}\n}`);
-  if (res === "__NO_TAB__") fail("dashboard-tab-missing");
+// Ask a tab something. `question` sees it as `t`.
+function ask(match, question, ...more) {
+  const res = osa(`${FIND} const t = find(args[0]); return t ? String(${question}) : "__NO_TAB__";`, match, ...more);
+  if (res === "__NO_TAB__") fail("dashboard-tab-missing", "The dashboard tab was closed, or never opened.");
   return res;
 }
+// Empty while the tab is loading: until the new page arrives, the old one still answers.
+const addressOf = (match) => ask(match, `t.loading() ? "" : t.url()`);
+// Run synchronous JS in a tab. The braces give each call its own scope: all calls share one page,
+// and declaring the same `const` twice there fails without an error.
+const js = (match, code) => ask(match, "t.execute({ javascript: args[1] })", `{${code}\n}`);
 
+// Run a function body in a tab and return what it returns. Chrome says nothing about errors in the page, so catch them there.
 function jsJSON(match, code) {
-  const raw = js(match, `JSON.stringify((function(){${code}})())`);
-  try { return JSON.parse(raw); } catch { fail("bad-js-result", raw.slice(0, 300)); }
+  const raw = js(match, `try { JSON.stringify({ value: (function(){${code}\n})() ?? null }) } catch (e) { JSON.stringify({ threw: String(e) }) }`);
+  if (!raw.startsWith("{")) fail("bad-js-result", "The code did not run. Is there a syntax error in it?");
+  const { value, threw } = JSON.parse(raw);
+  if (threw) fail("bad-js-result", threw);
+  return value;
 }
 
 // Give a file to an <input type=file> in the page. `find` is an expression for the input.
@@ -145,48 +155,63 @@ function giveFile(match, find, path) {
 
 // ── Dashboard model ─────────────────────────────────────────────────────────
 
+// Wait until `ready`, an expression, holds in a tab that was just sent to a dashboard page. Returns the page's address.
+// Goes by the address before running anything: JS can hang in a sign-in page.
+async function loaded(tab, ready) {
+  let address, onDashboard;
+  for (let i = 0; i < 40; i++) {
+    await sleep(750);
+    address = addressOf(tab);
+    onDashboard = address.startsWith(DEVCONSOLE);
+    if (onDashboard && js(tab, `${H} document.body && (${ready}) ? "1" : "0"`) === "1") return address;
+  }
+  // Not sooner: a signed-in user can pass through this address on the way.
+  if (address.startsWith("https://accounts.google.com/")) {
+    fail("not-signed-in", "Google wants the user to sign in again, in the dashboard tab that is open in Chrome. Ask them to, then re-run.");
+  }
+  fail("dashboard-did-not-load", onDashboard ? `${address} shows: ${js(tab, "document.body?.innerText.slice(0, 300)")}` : address || "The page is still loading.");
+}
+
+// From the start of the address: a sign-in page has the dashboard's address inside its own.
+const PUBLISHER = new RegExp(`(?:^| )${DEVCONSOLE}/([0-9a-f-]{36})`);
 let publisher = null;
 
 async function ensurePublisher() {
   if (publisher) return publisher;
   const open = osa(`return chrome.windows().flatMap((w) => w.tabs.whose({ url: { _contains: "/webstore/devconsole/" } }).url()).join(" ");`);
-  publisher = open.match(/\/devconsole\/([0-9a-f-]{36})/)?.[1] ?? null;
+  publisher = open.match(PUBLISHER)?.[1] ?? null;
   if (publisher) return publisher; // without taking over a tab that someone is using
-  openTab(DEVCONSOLE, "/webstore/devconsole");
-  for (let i = 0; i < 30; i++) {
-    await sleep(1000);
-    const loc = js("/webstore/devconsole", "location.href");
-    const m = loc.match(/\/devconsole\/([0-9a-f-]{36})/);
-    if (m) return (publisher = m[1]);
-  }
-  const loc = osa(`return chrome.windows[0].activeTab.url();`);
-  if (/accounts\.google\.com/.test(loc)) fail("not-signed-in", "Sign in to the Chrome Web Store dashboard in Chrome, then re-run.");
-  fail("publisher-not-found", loc);
+  const address = await loaded(openTab(DEVCONSOLE, DEVCONSOLE), `${PUBLISHER}.test(location.href)`);
+  return (publisher = address.match(PUBLISHER)[1]);
+}
+
+// The list of items, in a tab of our own.
+async function openHome() {
+  const tab = ownTab(`${DEVCONSOLE}/${await ensurePublisher()}`);
+  await loaded(tab, "$iconBtn('New item')");
+  return tab;
 }
 
 const TABS = { edit: "edit", package: "edit/package", privacy: "edit/privacy", distribution: "edit/distribution" };
 
-async function gotoItem(section = "edit") {
-  if (!itemId || !/^[a-p]{32}$/.test(itemId)) fail("bad-item-id", "Pass the 32-letter extension ID.");
-  const pub = await ensurePublisher();
-  const path = TABS[section];
-  if (!path) fail("bad-tab", Object.keys(TABS).join(" | "));
-  openTab(`${DEVCONSOLE}/${pub}/${itemId}/${path}`, `${itemId}/edit`);
-  // Wait for the item header (status line) and, on edit, the form.
-  for (let i = 0; i < 40; i++) {
-    await sleep(750);
-    const ready = js(`${itemId}/edit`,
-      `(document.body && /Status:/.test(document.body.innerText) && location.pathname.endsWith(${JSON.stringify(path)})) ? "1" : "0"`);
-    if (ready === "1") return;
-  }
-  fail("dashboard-did-not-load");
+// The item's tab: by address at first, then by id, so that a sign-in or a redirect can't lose it.
+let page = null;
+function MATCH() {
+  if (!/^[a-p]{32}$/.test(itemId)) fail("bad-item-id", "Pass the 32-letter extension ID.");
+  return page ?? `${itemId}/edit`;
 }
 
-const MATCH = () => `${itemId}/edit`;
+async function gotoItem(section = "edit") {
+  const match = MATCH(), path = TABS[section];
+  if (!path) fail("bad-tab", Object.keys(TABS).join(" | "));
+  page = openTab(`${DEVCONSOLE}/${await ensurePublisher()}/${itemId}/${path}`, match);
+  await loaded(page, `$status() && location.pathname.endsWith(${JSON.stringify(path)})`);
+}
 
 // Shared in-page helpers, injected before each snippet.
 const H = `
 const $btn = (t) => [...document.querySelectorAll('button')].find(b => b.innerText.trim() === t);
+const $iconBtn = (t) => [...document.querySelectorAll('button')].find(b => b.innerText.trim().endsWith(t)); // the icon's name is text too
 const $field = (label) => [...document.querySelectorAll('input[type=text],input[type=url],textarea')].find(e => {
   let n = e; for (let k = 0; k < 7 && n; k++) { n = n.parentElement; const t = (n && n.innerText || '').trim();
     if (t && t.length < 300 && t.split('\\n')[0].trim().toLowerCase() === label.toLowerCase()) return true; }
@@ -225,13 +250,18 @@ function readListing() {
     };`);
 }
 
-async function waitStatus(pred, ms = 20000) {
-  for (let t = 0; t < ms; t += 1000) {
-    await sleep(1000);
-    const s = js(MATCH(), `${H} $status()`);
-    if (pred(s)) return s;
+// Newest first: the draft, then what is published. Needs the package tab.
+const versions = () => jsJSON(MATCH(), `return [...document.body.innerText.matchAll(/Version\\s+(\\d+(?:\\.\\d+){0,3})/g)].map(m => m[1]);`);
+
+// The status after a click that should change it. An open page can keep showing the old one, so load it again.
+async function newStatus(changed) {
+  for (let i = 0; ; i++) {
+    await sleep(5000);
+    await gotoItem("edit");
+    const status = js(MATCH(), `${H} $status()`);
+    if (changed(status)) return status;
+    if (i === 4) fail("status-did-not-change", `Still "${status}". Check it with status before trying again.`);
   }
-  return js(MATCH(), `${H} $status()`);
 }
 
 // ── Commands ────────────────────────────────────────────────────────────────
@@ -241,25 +271,20 @@ async function main() {
 
   switch (cmd) {
     case "doctor": {
-      const pub = await ensurePublisher();
-      out({ ok: true, publisher: pub, note: "Chrome accepts JavaScript from Apple Events and the dashboard is signed in." });
+      closeTab(await openHome());
+      out({ ok: true, publisher, note: "Chrome accepts JavaScript from Apple Events and the dashboard loads." });
     }
 
     case "create": {
       const zip = itemId;
       if (!zip?.endsWith(".zip")) fail("usage", "create <zip>");
-      const home = ownTab(`${DEVCONSOLE}/${await ensurePublisher()}`);
-      let open;
-      for (let i = 0; i < 20 && !open; i++) {
-        await sleep(500);
-        open = js(home, `${H} (() => { const b = [...document.querySelectorAll('button')].find(b => /New item$/.test(b.innerText.trim())); if (b) b.click(); return b ? "1" : ""; })()`);
-      }
-      if (!open) fail("no-new-item-button");
-      await sleep(1500);
+      const home = await openHome();
       if (DRY_RUN) {
         closeTab(home);
         out({ ok: true, dryRun: true, would: `upload ${zip} as a new item` });
       }
+      js(home, `${H} $iconBtn('New item').click(); ""`);
+      await sleep(1500);
       const bytes = giveFile(home, `$dialog('Add new item')?.querySelector('input[type=file]')`, zip);
       for (let i = 0; i < 60; i++) {
         await sleep(1000);
@@ -267,6 +292,32 @@ async function main() {
         if (id) out({ ok: true, itemId: id, bytes });
       }
       fail("upload-did-not-finish", js(home, `${H} $dialog('Add new item')?.innerText || document.body.innerText.slice(0, 400)`));
+    }
+
+    case "upload": {
+      const [zip] = rest;
+      if (!zip?.endsWith(".zip")) fail("usage", "upload <itemId> <zip>");
+      const { version } = JSON.parse(execFileSync("unzip", ["-p", zip, "manifest.json"], { encoding: "utf8" }));
+      await gotoItem("package");
+      const [from] = versions();
+      if (from === version) fail("version-already-there", `The store already has ${version}. Bump the version and build again.`);
+      const r = jsJSON(MATCH(), `${H}
+        const b = $iconBtn('Upload new package'); if (!b) return { error: 'no Upload new package button' };
+        if (b.disabled) return { error: 'Upload new package is disabled, as it is while in review' };
+        ${DRY_RUN ? "" : "b.click();"} return {};`);
+      if (r.error) fail(r.error, "See status. cancel-review ends a review.");
+      if (DRY_RUN) out({ ok: true, dryRun: true, itemId, from, to: version, would: `upload ${zip}` });
+      await sleep(1500);
+      giveFile(MATCH(), `$dialog('Upload new package')?.querySelector('input[type=file]')`, zip);
+      let said = "";
+      for (let i = 0; i < 60 && versions()[0] !== version; i++) {
+        await sleep(1000);
+        said = js(MATCH(), `${H} $dialog('Upload new package')?.innerText ?? ""`) || said;
+      }
+      // Reload and read back, so "uploaded" means the server has it.
+      await gotoItem("package");
+      if (versions()[0] !== version) fail("upload-did-not-finish", said.slice(0, 400));
+      out({ ok: true, itemId, from, to: version });
     }
 
     case "fill": {
@@ -277,14 +328,12 @@ async function main() {
       // The testers of private items belong to the publisher account, not to an item.
       const url = `${DEVCONSOLE}/${await ensurePublisher()}/settings`;
       const tab = ownTab(url);
-      const read = () => jsJSON(tab, `${H} const f = $field('Trusted tester accounts');
-        const me = [...document.querySelectorAll('[aria-label^="Google Account:"]')].map(e => e.ariaLabel.match(/\\(([^)]+@[^)]+)\\)/)?.[1]).find(Boolean);
-        return { ready: !!f && !!me && location.pathname.endsWith('/settings'), me, testers: f ? f.value.split(/[\\s,]+/).filter(Boolean) : [] };`);
-      const load = async () => {
-        for (let i = 0; i < 30; i++) { await sleep(700); const r = read(); if (r.ready) return r; }
-        fail("settings-did-not-load");
+      const ME = `[...document.querySelectorAll('[aria-label^="Google Account:"]')].map(e => e.ariaLabel.match(/\\(([^)]+@[^)]+)\\)/)?.[1]).find(Boolean)`;
+      const read = async () => {
+        await loaded(tab, `$field('Trusted tester accounts') && ${ME}`);
+        return jsJSON(tab, `${H} return { me: ${ME}, testers: $field('Trusted tester accounts').value.split(/[\\s,]+/).filter(Boolean) };`);
       };
-      const before = await load();
+      const before = await read();
       const done = (r) => { closeTab(tab); out(r); };
       if (before.testers.includes(before.me)) done({ ok: true, changed: false, testers: before.testers.length });
       if (DRY_RUN) done({ ok: true, dryRun: true, would: "add the signed-in account to the testers" });
@@ -293,9 +342,8 @@ async function main() {
       const saved = js(tab, `${H} (() => { const b = $btn('Save changes'); if (!b || b.disabled) return "0"; b.click(); return "1"; })()`);
       if (saved !== "1") fail("save-disabled", "settings");
       await sleep(4000);
-      js(tab, `location.reload(); ""`);
-      await sleep(2000);
-      const after = await load();
+      openTab(url, tab);
+      const after = await read();
       done({ ok: after.testers.includes(after.me), changed: true, testers: after.testers.length });
     }
 
@@ -303,9 +351,19 @@ async function main() {
       await gotoItem("edit");
       const l = readListing();
       await gotoItem("package");
-      const versions = jsJSON(MATCH(), `${H}
-        return [...document.body.innerText.matchAll(/Version\\s+(\\d+(?:\\.\\d+){0,3})/g)].map(m => m[1]);`);
-      out({ ok: true, itemId, status: l.status, locked: l.locked, versions, blockers: l.blockers });
+      out({ ok: true, itemId, status: l.status, locked: l.locked, versions: versions(), blockers: l.blockers });
+    }
+
+    case "watch": {
+      // Each check runs on its own, so a page that did not load, or a restarted Chrome, costs one check.
+      // Stop at once on what waiting can't mend (a first check that fails, a sign-in), and after 12 hours without a reading.
+      for (let first = true, unread = 0; ; first = false) {
+        const s = JSON.parse(spawnSync(process.execPath, [process.argv[1], "status", itemId], { encoding: "utf8" }).stdout);
+        console.error(new Date().toISOString(), s.status ?? s.error);
+        unread = s.ok ? 0 : unread + 1;
+        if (s.ok ? !/pending/i.test(s.status) : first || unread === 24 || s.error === "not-signed-in") out(s, s.ok ? 0 : 1);
+        await sleep(30 * 60_000);
+      }
     }
 
     case "get": {
@@ -345,7 +403,6 @@ async function main() {
           fail("listing-locked", `Status "${l.status}": the listing can't be edited while in review. Re-run with --cancel-review (the uploaded package stays in the draft), then save and submit again.`);
         }
         await cancelReview();
-        await gotoItem("edit");
         l = readListing();
         if (l.locked) fail("still-locked", l.status);
       }
@@ -372,7 +429,9 @@ async function main() {
     }
 
     case "save": {
-      await gotoItem("edit");
+      // On the page as it stands: loading it again would drop what `set` filled in.
+      const hint = "save works on the form that `set` just filled in. Run set again.";
+      if (!addressOf(MATCH()).startsWith(DEVCONSOLE)) fail("no-form-open", hint);
       if (DRY_RUN) {
         const s = jsJSON(MATCH(), `${H}
           const b = $btn('Save draft'); return { status: $status(), saveEnabled: !!b && !b.disabled };`);
@@ -383,7 +442,7 @@ async function main() {
         const b = $btn('Save draft'); if (!b) return { error: 'no Save draft button' };
         if (b.disabled) return { error: 'Save draft is disabled (nothing changed, or the item is in review)' };
         b.click(); return { clicked: true };`);
-      if (r.error) fail(r.error);
+      if (r.error) fail(r.error, hint);
       await sleep(4000);
       // Reload and read back, so "saved" means the server has it.
       await gotoItem("edit");
@@ -416,8 +475,7 @@ async function main() {
         if (!go) return { error: 'no confirm button' };
         go.click(); return { autoPublish: cb ? cb.checked : null };`);
       if (c.error) fail(c.error);
-      const status = await waitStatus((s) => /pending/i.test(s));
-      out({ ok: /pending/i.test(status), itemId, status, autoPublish: c.autoPublish });
+      out({ ok: true, itemId, status: await newStatus((s) => /pending/i.test(s)), autoPublish: c.autoPublish });
     }
 
     case "js": {
@@ -429,11 +487,11 @@ async function main() {
       }
       await gotoItem(section);
       const code = readFileSync(file === "-" ? 0 : file, "utf8");
-      out({ ok: true, itemId, result: js(MATCH(), `${H}\n(function(){${code}\n})()`) });
+      out({ ok: true, itemId, result: jsJSON(MATCH(), `${H} return (function(){${code}\n})();`) });
     }
 
     default:
-      fail("usage", "doctor | status | get | set | cancel-review | save | submit | js   (see header of this file)");
+      fail("usage", "doctor | create | upload | fill | add-me-as-tester | status | watch | get | set | cancel-review | save | submit | js   (see header of this file)");
   }
 }
 
@@ -540,7 +598,7 @@ async function cancelReview() {
     const d = $dialog('cancel the review'); if (!d) return { error: 'no confirmation dialog' };
     [...d.querySelectorAll('button')].find(b => b.innerText.trim() === 'Cancel review').click(); return { confirmed: true };`);
   if (c.error) fail(c.error);
-  return waitStatus((s) => !/pending/i.test(s));
+  return newStatus((s) => !/pending/i.test(s));
 }
 
 main().catch((e) => fail("unexpected", String(e && e.stack || e)));

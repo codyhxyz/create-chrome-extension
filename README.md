@@ -65,7 +65,7 @@ Interviews for the five panel concepts → writes `screenshots/config.ts` → ru
 ```
 > /create-chrome-extension:cws-ship
 ```
-Gates on `npm run check:cws:ship` → version-syncs against the live listing → confirms with you → submits via the CWS API (or falls back to manual zip upload if you skipped OAuth).
+Gates on `npm run check:cws:ship` → version-syncs against the live listing → confirms with you → submits via the CWS API, or through the dashboard in your signed-in Chrome if you skipped OAuth (macOS).
 
 ## Install
 
@@ -118,8 +118,8 @@ Inside a freshly cloned factory repo, the canonical session is:
 2. `/create-chrome-extension:cws-content` — fill the listing
 3. `/create-chrome-extension:cws-screens` — render screenshots
 4. `/create-chrome-extension:cws-video` — produce the 30-second promo (optional)
-5. `/create-chrome-extension:setup-cws-credentials` — Google Cloud + OAuth (one-time)
-6. `/create-chrome-extension:cws-ship` — version-sync, upload, poll, and every dashboard-only field (detailed description, URLs, Privacy tab, status, cancel review, submit) driven in your signed-in Chrome on macOS
+5. `/create-chrome-extension:setup-cws-credentials` — Google Cloud + OAuth (one-time; on macOS, `cws-ship` can also submit without it)
+6. `/create-chrome-extension:cws-ship` — version-sync, upload, submit, watch the review, and every dashboard-only field (detailed description, pictures, URLs, Privacy tab, visibility), driven in your signed-in Chrome on macOS
 
 Each skill is independently invocable — re-run `cws-content` after a copy change, re-run `cws-screens` after a UI change, etc.
 

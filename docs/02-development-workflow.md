@@ -79,7 +79,7 @@ Pattern format: `scheme://host/path` where `*` is a wildcard. See [Chrome match 
 
 ## Install flow — two modes, both automatic
 
-The factory pops a styled Finder window after every build/zip so you never have to hunt for the artifact. The window's background tells you exactly where to drop it.
+The factory pops a styled Finder window after every build/zip so you never have to hunt for the artifact. The window's background tells you exactly where to drop it. That is for uploading by hand: with the Claude Code plugin on macOS, `cws-ship` uploads and submits the zip for you.
 
 | Command | Purpose | Finder shows | Drop target |
 |---|---|---|---|

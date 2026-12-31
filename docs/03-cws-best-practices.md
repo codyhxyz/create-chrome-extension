@@ -285,6 +285,8 @@ When a rejection email arrives, the color-element code maps to a policy family. 
 
 ### Manual submission
 
+With the Claude Code plugin on macOS you don't need this section: `/create-chrome-extension:cws-ship` does these steps in your signed-in Chrome, without API credentials.
+
 1. `npm run zip` → produces `.output/<name>-<version>-chrome.zip`
 2. [Chrome Web Store Developer Dashboard](https://chrome.google.com/webstore/devconsole) → "New Item" → upload the zip
 3. Fill listing fields using templates in `docs/templates/`: [store-listing.md](./templates/store-listing.md), [cws-submission-checklist.md](./templates/cws-submission-checklist.md). For the privacy policy, run `npm run setup:privacy` (auto-generates `store/PRIVACY.md`, hosts on GitHub Pages, wires the URL into welcome config).
@@ -316,7 +318,9 @@ The publish step needs 4 OAuth secrets: `CWS_EXTENSION_ID`, `CWS_CLIENT_ID`, `CW
 
 1. Bump version in `package.json` (WXT reads it automatically)
 2. `npm run zip`
-3. CWS dashboard → your extension → "Package" tab → upload new zip → submit
+3. CWS dashboard → your extension → "Package" tab → upload new zip → submit. On macOS, `cws-ship` does this step (`cws-dashboard.mjs upload`, `fill`, `submit`, `watch`).
+
+Going from Private to Public needs no new version: change the visibility on the Distribution tab (`visibility` in `store/listing.json`, then `fill`) and submit.
 
 Permission additions and significant code diffs trigger deeper review on update (see "Updates & re-review triggers" above).
 
