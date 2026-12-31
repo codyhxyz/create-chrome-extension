@@ -320,7 +320,7 @@ The publish step needs 4 OAuth secrets: `CWS_EXTENSION_ID`, `CWS_CLIENT_ID`, `CW
 2. `npm run zip`
 3. CWS dashboard → your extension → "Package" tab → upload new zip → submit. On macOS, `cws-ship` does this step (`cws-dashboard.mjs upload`, `fill`, `submit`, `watch`).
 
-Going from Private to Public needs no new version: change the visibility on the Distribution tab (`visibility` in `store/listing.json`, then `fill`) and submit.
+Going from Private to Public needs no new version: change the visibility on the Distribution tab (`visibility` in `store/listing.json`, then `fill`) and submit (`submit --change-visibility`).
 
 Permission additions and significant code diffs trigger deeper review on update (see "Updates & re-review triggers" above).
 

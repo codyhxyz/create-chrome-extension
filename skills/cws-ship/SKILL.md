@@ -72,7 +72,8 @@ node "$D" get     <itemId>                         # mutates: no. description, h
 node "$D" set     <itemId> --description-file f [--homepage url] [--support url] [--cancel-review]
                                                    # mutates: form only (not saved); REMOTE with --cancel-review
 node "$D" save    <itemId>                         # mutates: REMOTE. Save draft, then reloads and reads back what the server kept
-node "$D" submit  <itemId> [--no-auto-publish]     # mutates: REMOTE. Submit for review, confirms the dialog, reads back "Pending review"
+node "$D" submit  <itemId> [--no-auto-publish] [--change-visibility]
+                                                   # mutates: REMOTE. Submit for review, confirms the dialog, reads back "Pending review"
 node "$D" cancel-review <itemId>                   # mutates: REMOTE
 node "$D" js      <itemId> <edit|package|privacy|distribution> <file|->   # mutates: assume REMOTE. anything else, e.g. Privacy tab checkboxes
 ```
@@ -87,7 +88,7 @@ Every command prints one JSON object (`ok`, plus `error` and `hint` on failure).
 - **If `doctor` or any other command fails:** `chrome-js-from-apple-events-off` → tell the user the one menu item to toggle (View › Developer › Allow JavaScript from Apple Events), then continue. `not-signed-in` → Google asks for the password again now and then; ask the user to sign in, in the tab that is open. Never do it for them. `macos-only` → fall back to telling the user the exact field values to paste.
 - **First submission:** `create` → `fill` → `submit`. For a private test release, set `"visibility": "Private"` and run `add-me-as-tester`. Private items get the same review as public ones.
 - **New version without API secrets:** `upload` → `fill` → `submit` → `watch`. `upload` comes first, because the Privacy tab asks for a justification of each permission in the package it holds. Skip `fill` if nothing in `store/` changed and no permission was added.
-- **Private to Public:** change `visibility` in `store/listing.json`, then `fill` → `submit` → `watch`. No new version is needed.
+- **Private to Public:** change `visibility` in `store/listing.json`, then `fill` → `submit --change-visibility` → `watch`. No new version is needed. The flag answers the store's question "your item's visibility will change"; without it, `submit` stops there with `visibility-would-change` and submits nothing. Pass it only when the user has said they want the new visibility, never just to get past the error.
 - **Waiting for a review:** run `watch` as a background command; its end is your cue to report. Its progress goes to stderr, one line for each check, and the final status to stdout. It reloads the item's tab each time. It stops early on `not-signed-in`, and gives up after 24 failed checks in a row.
 - **`fill` declares things in the user's name:** the data-use boxes and the Limited Use certification. Show the user `dataCollected` and `certifyLimitedUse` in Phase C, and check them against the privacy policy.
 
@@ -339,7 +340,7 @@ About to submit:
 Confirm with `yes` to run `npm run ship`. Type anything else to stop.
 ```
 
-Without the API, name the commands you will run instead (`upload` → `fill` → `submit`), and add the item's `visibility`.
+Without the API, name the commands you will run instead (`upload` → `fill` → `submit`), and add the item's `visibility`, with the old one if it changes.
 
 To check the CWS credentials before asking, run `npm run ship -- --dry-run` first. It runs the whole chain, but `publish-cws` only exchanges the token and reads the item, then reports what it would upload. It exits 0 on success and 4 on an auth error. It still builds the zip locally.
 
