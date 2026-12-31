@@ -31,5 +31,8 @@ jobs:
       - name: Validator snapshot regression test
         run: npx tsx scripts/__tests__/validator-snapshot.ts
 
+      - name: Dashboard script test
+        run: npm run test:dashboard
+
       - name: Firefox build
         run: npm run build:firefox

@@ -385,13 +385,13 @@ If skip: note that `ship-ready-video` will stay red until the user runs `cws-vid
 
 Ask:
 
-> Want to enable automated publishing? This unlocks `npm run ship` to submit your extension directly to the Chrome Web Store API without manually uploading the zip through the dashboard. It requires 4 OAuth secrets and takes ~15 minutes one time.
+> Want to set up the Chrome Web Store API? It unlocks `npm run ship`, which submits your extension from a terminal or CI. It requires 4 OAuth secrets and takes ~15 minutes one time. On a Mac you don't need it: `cws-ship` can submit through the dashboard in your signed-in Chrome.
 >
 > yes / defer
 
 ### If "defer"
 
-> Fine — you can still ship manually: `npm run zip` produces a zip in `.output/` (once ship-mode is green), and you drag-and-drop it into the CWS developer dashboard. The `ship` skill will walk you through that path too. Come back and re-run `cce-init` option 4 when you're ready for automation.
+> Fine — on a Mac, `cws-ship` uploads and submits through the dashboard in your signed-in Chrome (once ship-mode is green), first versions and updates alike. Elsewhere, `npm run zip` produces a zip in `.output/` that you upload in the dashboard. Re-run `cce-init` option 4 if you want the API later.
 
 Move on to Phase G.
 
@@ -502,7 +502,7 @@ Add it above the existing `# Secrets` section or near the bottom — order doesn
 > - Profile: `<profile name>` (deleted: `<list of deleted paths>`)
 > - Listing: name `<name>`, description `<N>` chars. (Run `cws-content` to rewrite.)
 > - Screenshots: `<done via cws-screens>` | `<skipped — run cws-screens later>`
-> - OAuth: `<configured — 4 secrets in env>` | `<deferred — use manual zip upload>`
+> - OAuth: `<configured — 4 secrets in env>` | `<deferred — cws-ship submits through the dashboard>`
 >
 > Current state:
 > - `npm run check:cws` — green (structural is clean)
@@ -632,11 +632,11 @@ Skill notes: `ship-ready-screenshots` will stay red until `/cws-screens` runs. M
 
 Skill asks:
 
-> Want to enable automated publishing? (yes / defer)
+> Want to set up the Chrome Web Store API? (yes / defer)
 
 User: "defer."
 
-Skill: "OK — manual zip upload via the CWS dashboard is fine. `npm run zip` produces the zip; drag-and-drop into the developer console. Come back and re-run `/cce-init` option 4 when you want automation."
+Skill: "OK — on your Mac, `/cws-ship` submits through the dashboard in your signed-in Chrome. Re-run `/cce-init` option 4 if you want the API later."
 
 ### Phase G — confirm green
 
@@ -689,7 +689,7 @@ Skill prints summary:
 > - Profile: popup-based (deleted: `entrypoints/content.ts`, `entrypoints/sidepanel/`, `utils/dom.ts`, `utils/observer.ts`, `entrypoints/welcome/`, `utils/permissions.ts`; trimmed `entrypoints/background.ts` and `wxt.config.ts`)
 > - Listing: name "Tab Stash," description 110 chars.
 > - Screenshots: skipped — run `/cws-screens` later.
-> - OAuth: deferred — use manual zip upload via CWS dashboard.
+> - OAuth: deferred — `/cws-ship` submits through the dashboard.
 >
 > Current state:
 > - `npm run check:cws` — green

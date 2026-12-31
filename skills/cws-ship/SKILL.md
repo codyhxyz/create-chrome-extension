@@ -1,6 +1,6 @@
 ---
 name: cws-ship
-description: Orchestrate the full Chrome Web Store submission flow — gate on ship-mode validator, reconcile version, summarize, submit via `npm run ship`, and interpret the terminal state (live / in-review / rejected / failed / timeout). Delegates content fixes to `cws-content`, screenshot fixes to `cws-screens`, and video fixes to `cws-video` rather than duplicating their recipes. Does NOT implement any deterministic checks itself; it reads `--json` from the existing scripts.
+description: Orchestrate the full Chrome Web Store submission flow — gate on ship-mode validator, reconcile version, summarize, submit (via `npm run ship`, or through the dashboard when there are no API credentials), and interpret the terminal state (live / in-review / rejected / failed / timeout). Delegates content fixes to `cws-content`, screenshot fixes to `cws-screens`, and video fixes to `cws-video` rather than duplicating their recipes. Does NOT implement any deterministic checks itself; it reads `--json` from the existing scripts.
 triggers:
   - "user says `ship it` / `publish` / `submit to the Chrome Web Store`"
   - "user says `upload to the store` / `push to the chrome store` / `release` / `launch`"
@@ -11,6 +11,7 @@ triggers:
   - "user just finished `cws-content` or `cws-screens` and wants to submit"
   - "user asks about a CWS rejection code (Blue Argon, Purple Lithium, Yellow Zinc, Red Titanium, Grey Titanium, Purple Nickel, Yellow Argon, Yellow Lithium)"
   - "user wants to check submission status after a prior ship"
+  - "user wants to take a private or unlisted extension public"
   - "user pastes a developer-dashboard URL or references `chrome.google.com/webstore/devconsole`"
   - "user talks about bumping version for a CWS release (`npm version patch`, manifest `version`, `package.json` version)"
   - "user produces or mentions a `*.zip` artifact and talks about uploading it to the Chrome Web Store"
@@ -47,6 +48,7 @@ Phase A — Gate       : run ship-mode validator, delegate or stop on each rule 
 Phase B — Version    : run version-sync, offer to bump if behind-or-equal.
 Phase C — Confirm    : summarize name/description/version/permissions/screenshots, confirm.
 Phase D — Submit     : run `npm run ship`, parse publish-cws terminal state, handle each branch.
+                       Without API secrets: "Submission without the API" instead.
 ```
 
 If the user interrupts (`stop`, `cancel`, `not yet`), halt at the current phase and report what's next when they come back.
@@ -55,34 +57,38 @@ If the user interrupts (`stop`, `cancel`, `not yet`), halt at the current phase 
 
 ## Dashboard automation — do dashboard steps yourself
 
-The CWS API uploads and publishes packages. Everything else in the developer dashboard (detailed description, homepage/support URLs, review status, cancelling a review, Save draft, Submit for review, Privacy tab, rejection text) you drive with the bundled script, in the user's own signed-in Chrome:
+The CWS API uploads and publishes packages, for users who set up credentials. The bundled script does that without credentials, and everything the API can't (detailed description, pictures, homepage/support URLs, Privacy tab, visibility, review status, cancelling a review, rejection text), in the user's own signed-in Chrome:
 
 ```bash
 D="<this skill's base directory>/scripts/cws-dashboard.mjs"
-node "$D" doctor                                   # mutates: no. once per session: macOS, Chrome, JS-from-Apple-Events, signed in
+node "$D" doctor                                   # mutates: no. once per session: macOS, Chrome, JS-from-Apple-Events, dashboard loads
 node "$D" create  <zip>                            # mutates: REMOTE. first submission: makes the item, prints its itemId
+node "$D" upload  <itemId> <zip>                   # mutates: REMOTE. new version: becomes the draft; reads the version back
 node "$D" fill    <itemId> [store/listing.json]    # mutates: REMOTE. every field and picture on all three tabs; saves; reads back
 node "$D" add-me-as-tester                         # mutates: REMOTE. needed once per account before a Private item can be installed
 node "$D" status  <itemId>                         # mutates: no. status ("Pending review", "Published - public", ...), locked?, versions
+node "$D" watch   <itemId>                         # mutates: no. status every 30 minutes; ends when the review is over
 node "$D" get     <itemId>                         # mutates: no. description, homepage, support, promo video, blockers
 node "$D" set     <itemId> --description-file f [--homepage url] [--support url] [--cancel-review]
                                                    # mutates: form only (not saved); REMOTE with --cancel-review
 node "$D" save    <itemId>                         # mutates: REMOTE. Save draft, then reloads and reads back what the server kept
-node "$D" submit  <itemId> [--no-auto-publish]     # mutates: REMOTE. Submit for review, confirms the dialog, waits for "Pending review"
+node "$D" submit  <itemId> [--no-auto-publish]     # mutates: REMOTE. Submit for review, confirms the dialog, reads back "Pending review"
 node "$D" cancel-review <itemId>                   # mutates: REMOTE
 node "$D" js      <itemId> <edit|package|privacy|distribution> <file|->   # mutates: assume REMOTE. anything else, e.g. Privacy tab checkboxes
 ```
 
-Every command prints one JSON object (`ok`, plus `error` and `hint` on failure). Add `--dry-run` (or `CWS_DRY_RUN=1`) to any mutating command to preview it: `set` reports the field diff and whether it would cancel a review, `save` / `submit` report whether the button is enabled (and `submit` the blockers), `cancel-review` reports whether the item is in review. Nothing is filled or clicked. `js --dry-run` doesn't run the snippet at all.
+Every command prints one JSON object (`ok`, plus `error` and `hint` on failure). Add `--dry-run` (or `CWS_DRY_RUN=1`) to any mutating command to preview it: `set` reports the field diff and whether it would cancel a review, `save` / `submit` report whether the button is enabled (and `submit` the blockers), `cancel-review` reports whether the item is in review, `upload` the versions it would go from and to. Nothing is filled or clicked. `js --dry-run` doesn't run the snippet at all.
 
 **Rules.**
 - **Never tell the user to "open the dashboard and …" for anything this script covers.** Run it. Handing dashboard work back is the failure mode this section exists to prevent.
 - **Browser-automation extensions cannot do this.** Chrome blocks every extension (Claude in Chrome included) from `chrome.google.com/webstore`. Don't try, and don't conclude it's impossible: Apple Events are not an extension and work.
 - **The listing is read-only while a submission is in review** ("You may not edit or publish an item that is in review"). `set --cancel-review` cancels the review first; the uploaded package stays in the draft. Then `save` and `submit`, so package and listing go through one review.
 - **Uploading a package right after editing the listing, or the reverse, can lock you out.** `npm run ship` submits for review, which locks the listing. Make listing edits first (`set` → `save`), then ship; or ship, then `set --cancel-review` → `save` → `submit`.
-- **If `doctor` fails:** `chrome-js-from-apple-events-off` → tell the user the one menu item to toggle (View › Developer › Allow JavaScript from Apple Events), then continue. `not-signed-in` → ask them to sign in once. `macos-only` → fall back to telling the user the exact field values to paste.
-- **First submission:** `create` → `fill` → `submit`. For a private test release, set `"visibility": "Private"` and run `add-me-as-tester`. Private items get the same review as public ones. To go public later: change `visibility`, `fill`, `submit`.
-- **New versions** of an existing item go through the API (`npm run ship`). Without API secrets, there is no dashboard command for that yet.
+- **If `doctor` or any other command fails:** `chrome-js-from-apple-events-off` → tell the user the one menu item to toggle (View › Developer › Allow JavaScript from Apple Events), then continue. `not-signed-in` → Google asks for the password again now and then; ask the user to sign in, in the tab that is open. Never do it for them. `macos-only` → fall back to telling the user the exact field values to paste.
+- **First submission:** `create` → `fill` → `submit`. For a private test release, set `"visibility": "Private"` and run `add-me-as-tester`. Private items get the same review as public ones.
+- **New version without API secrets:** `upload` → `fill` → `submit` → `watch`. `upload` comes first, because the Privacy tab asks for a justification of each permission in the package it holds. Skip `fill` if nothing in `store/` changed and no permission was added.
+- **Private to Public:** change `visibility` in `store/listing.json`, then `fill` → `submit` → `watch`. No new version is needed.
+- **Waiting for a review:** run `watch` as a background command; its end is your cue to report. Its progress goes to stderr, one line for each check, and the final status to stdout. It reloads the item's tab each time. It stops early on `not-signed-in`, and gives up after 24 failed checks in a row.
 - **`fill` declares things in the user's name:** the data-use boxes and the Limited Use certification. Show the user `dataCollected` and `certifyLimitedUse` in Phase C, and check them against the privacy policy.
 
 `store/listing.json`, with paths relative to the extension's folder:
@@ -281,11 +287,11 @@ Wait for explicit confirmation (`patch`, `minor`, `major`). Then run the corresp
 
 > CWS API secrets aren't configured (`CWS_EXTENSION_ID`, `CWS_CLIENT_ID`, `CWS_CLIENT_SECRET`, `CWS_REFRESH_TOKEN`). Without them, I can't verify your version against the live store or auto-publish. Pick:
 >
-> **(a) Proceed without the API.** I'll run `npm run check:cws:ship && wxt zip` to produce `.output/<name>-chrome.zip`. For a first submission I create the item, fill it in and submit it through the dashboard. For an update, you upload that one file and I do the rest.
+> **(a) Proceed without the API.** I'll build the zip, then create the item (or upload the new version of it), fill it in and submit it through the dashboard, in your signed-in Chrome.
 > **(b) Configure secrets first.** See `docs/06-keepalive-publish.md` for the 4-secret OAuth walkthrough. Come back when it's set up.
 > **(c) Cancel.**
 
-If (a): skip Phase C's version check and go straight to a manual zip flow (see "Manual submission fallback" below). If (b): exit with a clear "pick this up after secrets are set." If (c): exit.
+On macOS, recommend (a): it needs no setup and submits the same thing. If (a): for an update, read the store's versions with `cws-dashboard.mjs status` and bump if the local one isn't higher. Then do Phase C, and for Phase D follow "Submission without the API" below. If (b): exit with a clear "pick this up after secrets are set." If (c): exit.
 
 **`status: "skipped"` with `reason` mentioning "crxVersion"** → The CWS API call succeeded but didn't return a `crxVersion`. This happens on newly-drafted items or certain API response modes. Tell the user:
 
@@ -301,7 +307,7 @@ Default recommendation is (a). Wait for confirmation before running `npm version
 > version-sync errored: `<error>`. This usually means OAuth auth failed — your refresh token may have expired. Options:
 >
 > **(a) Fix secrets and retry.** See `docs/06-keepalive-publish.md`.
-> **(b) Proceed without the API.** Skip automated publish; you upload the zip in the dashboard, I do the rest there.
+> **(b) Proceed without the API.** I upload the zip and submit it through the dashboard instead.
 > **(c) Cancel.**
 
 ---
@@ -333,6 +339,8 @@ About to submit:
 Confirm with `yes` to run `npm run ship`. Type anything else to stop.
 ```
 
+Without the API, name the commands you will run instead (`upload` → `fill` → `submit`), and add the item's `visibility`.
+
 To check the CWS credentials before asking, run `npm run ship -- --dry-run` first. It runs the whole chain, but `publish-cws` only exchanges the token and reads the item, then reports what it would upload. It exits 0 on success and 4 on an auth error. It still builds the zip locally.
 
 If either promo tile is `✗`, append a single-line note before the confirm prompt:
@@ -353,9 +361,11 @@ Wait for an explicit `yes` (or equivalent). **Do not auto-proceed on silence.**
 
 If this is not a first-time submission — i.e. a prior version of this extension is already live on CWS — flag that update reviews are scrutinized differently from initial reviews. Specifically:
 
-> Heads up — this is an update, not a first submission. Update reviews re-examine the whole extension when any of these change meaningfully: declared permissions, host permissions, manifest version, service-worker/content-script structure, code size. If you've added a new permission vs. the live version, add a **permission justification note in the CWS dashboard → Privacy tab** before submitting. Unjustified new permissions are the most common source of "stuck in review >1 week" on updates.
+> Heads up — this is an update, not a first submission. Update reviews re-examine the whole extension when any of these change meaningfully: declared permissions, host permissions, manifest version, service-worker/content-script structure, code size. If you've added a new permission vs. the live version, each one needs a **justification on the Privacy tab** before submitting; I'll write them. Unjustified new permissions are the most common source of "stuck in review >1 week" on updates.
 
-Detect "this is an update" from either: (a) version-sync returned `ahead` with a non-null `remoteVersion`, or (b) the listing-drift check had any output (implies a live listing exists). A first-submission skips this note.
+If a permission was added, submit through the dashboard (macOS) even if API secrets are set: `npm run ship` submits right after its upload, and the new field is on the Privacy tab only from then on. Add the sentence to `justifications` in `store/listing.json`, then `upload` → `fill` → `submit`.
+
+Detect "this is an update" from any of: (a) version-sync returned `ahead` with a non-null `remoteVersion`, (b) the listing-drift check had any output (implies a live listing exists), or (c) `cws-dashboard.mjs status` lists a version. A first-submission skips this note.
 
 ---
 
@@ -391,7 +401,7 @@ The exit code of `npm run ship` is `publish-cws`'s exit code, one per terminal s
 | `timeout` | 8 | Polling exceeded the timeout window without reaching a terminal state. Not a failure. | D.7 (status check) |
 | `upload-failed` | 3 | The zip upload itself failed (usually version-too-low or file corruption). | D.8 (upload-recovery) |
 | `error` | 4 | Auth, network, or an unexpected exception before a terminal state. | D.6 (retry) |
-| `skipped` / `dry-run` | 0 | No secrets configured, or `--dry-run`: nothing was uploaded. | Manual fallback / Phase C |
+| `skipped` / `dry-run` | 0 | No secrets configured, or `--dry-run`: nothing was uploaded. | Submission without the API / Phase C |
 
 Exit 2 means a setup error (no zip). Codes 7 and 8 both mean "pending": never re-run `npm run ship` on them, since that re-uploads.
 
@@ -408,12 +418,12 @@ Do not over-celebrate. One sentence of acknowledgment, then a practical next-ste
 > Submission accepted — now in human review. Typical CWS review time is **1-3 business days**, sometimes longer for first-time publishers or for updates that change permissions.
 >
 > What to do:
-> 1. Nothing, for now. Ask me (`/cws-ship status`) any time and I'll read the dashboard status for you.
+> 1. Nothing. I'm watching the review and will tell you when it's over. You can also ask any time (`/cws-ship status`).
 > 2. If >1 week goes by with no update, email developer support (link in `docs/03-cws-best-practices.md`).
 >
 > Note: the listing is locked while this review runs. If you want listing changes in the same review, say so now; I'll cancel, edit, and resubmit together.
 
-Stop.
+On macOS, start `cws-dashboard.mjs watch <itemId>` as a background command before you say this, and report the result when it ends. Elsewhere, drop the promise to watch.
 
 ### D.5 `rejected` — invoke rejection-recovery recipe
 
@@ -463,21 +473,19 @@ Report `status` and `versions` in one line (for example "2.0.12 pending review; 
 
 ---
 
-## Manual submission fallback
+## Submission without the API
 
-If CWS secrets aren't configured and the user picked option (a) in Phase B, the flow becomes:
+If CWS secrets aren't configured and the user picked option (a) in Phase B, you do all of it with `cws-dashboard.mjs`. The user drags, pastes and clicks nothing. (macOS only. Elsewhere, build the zip, then give the user the exact steps and field values.)
 
-1. Confirm green ship validator (Phase A done).
-2. Skip version-sync / publish-cws.
-3. Run the gated zip: `npm run zip` (which runs `check:cws:ship` then `wxt zip`).
-4. Surface the output path:
+1. Confirm green ship validator (Phase A done) and the user's `yes` (Phase C).
+2. Build the zip: `npm run check:cws:ship && npx wxt zip`. It is `.output/<name>-<version>-chrome.zip`. (`npm run zip` makes the same file, but then opens a Finder window and the dashboard for people who upload by hand.)
+3. Bring `store/listing.json` up to date.
+4. Submit:
+   - first submission: `create <zip>` → `fill` → `submit`
+   - update: `upload <itemId> <zip>` → `fill` → `submit`
+5. Run `watch <itemId>` in the background and report as in D.4.
 
-   > Zip produced at `.output/<name>-chrome.zip`.
-   >
-   For an update without API secrets, the user uploads this zip on the item's Package tab. For a first submission, nobody drags anything.
-
-5. Write `store/listing.json`, then run `create` (first submission only), `fill`, `submit` and `status` yourself with `cws-dashboard.mjs`.
-6. Do NOT run `npm run ship` in this path — it will fail at `publish-cws` without secrets.
+Do NOT run `npm run ship` in this path: without secrets it uploads nothing.
 
 ---
 
@@ -532,10 +540,10 @@ This generates `store/PRIVACY.md` and `store/index.html` from the manifest's dec
 git add store/ entrypoints/welcome/config.ts && git commit -m "chore: privacy policy" && git push
 ```
 
-Then update the CWS dashboard yourself with `cws-dashboard.mjs js <itemId> privacy <file>` (read the tab first with `return document.body.innerText`, then set fields with the native-setter pattern the script uses):
-- **Privacy tab → Privacy policy URL** — the URL from the script.
-- **Privacy tab → Data usage** checkboxes and **Limited Use certification** — both mandatory as of Jan 2025, and not in the CWS API. `store/PRIVACY.md` is the authoritative source for what to tick.
-Then `save` and `submit`.
+Then update `store/listing.json` and put it in the dashboard yourself with `cws-dashboard.mjs fill <itemId>`:
+- **`privacyPolicy`** — the URL from the script.
+- **`dataCollected`** and **`certifyLimitedUse`** — both mandatory as of Jan 2025, and not in the CWS API. `store/PRIVACY.md` is the authoritative source for what to tick.
+Then `submit`.
 
 **Self-host escape hatch.** If the user wants to host elsewhere (their own domain, Notion page, whatever), pass `--self-host=<url>` to the same script. It writes `store/PRIVACY.md` (so they have a customizable source) and points `links.privacy` at their URL.
 
@@ -797,7 +805,7 @@ Output:
 Skill says:
 
 > CWS API secrets aren't configured. Pick:
-> **(a) Proceed without the API.** I'll produce `.output/review-radar-chrome.zip`. I create the item, fill it in and submit it through the dashboard.
+> **(a) Proceed without the API.** I'll build the zip, then create the item, fill it in and submit it through the dashboard, in your signed-in Chrome.
 > **(b) Configure secrets first.** See `docs/06-keepalive-publish.md`.
 > **(c) Cancel.**
 
@@ -808,41 +816,30 @@ User picks **(a)**.
 Skill reads `wxt.config.ts`, `package.json`, `.output/screenshots/`. Renders:
 
 ```
-About to submit (manual mode — no CWS API):
+About to submit (through the dashboard — no CWS API):
   Name:              Review Radar
   Description:       Never miss a PR review request. See which PRs need your review at a glance on github.com.
   Version:           0.1.0
   Permissions:       (none in `permissions`)
   Host (optional):   https://github.com/*
   Screenshots:       5 PNGs in .output/screenshots/
-  Listing drift:     n/a (manual mode)
+  Listing drift:     n/a (no CWS API)
+  Visibility:        Public
 
-Confirm with `yes` to run `npm run zip` and produce the upload zip. Type anything else to stop.
+Confirm with `yes` to run `create` → `fill` → `submit`. Type anything else to stop.
 ```
 
 (No update-mode note — this is a first submission.)
 
 User confirms: `yes`.
 
-### Phase D — Submit (manual branch)
+### Phase D — Submit (without the API)
 
-Skill runs `npm run zip`. Output:
+Skill runs `npm run check:cws:ship && npx wxt zip`, which builds `.output/review-radar-0.1.0-chrome.zip`. It writes `store/listing.json`, then runs `cws-dashboard.mjs doctor`, `create <zip>`, `fill <itemId>`, `submit <itemId>`, and `watch <itemId>` in the background:
 
-```
-> check:cws:ship && wxt zip
-  ... (validator passes)
-  Built .output/review-radar-chrome.zip (142 KB)
-```
+> Submitted. Status: Pending review (it goes live by itself once approved). I'm watching the review and will tell you when it's over.
 
-Skill says:
-
-> Zip produced at `.output/review-radar-chrome.zip`.
->
-Skill writes `store/listing.json`, then runs `cws-dashboard.mjs doctor`, `create <zip>`, `fill <itemId>`, `submit <itemId>`, `status <itemId>`:
-
-> Submitted. Status: Pending review (auto-publish on). I'll read the status whenever you ask.
-
-End of run.
+End of run, until `watch` ends.
 
 ### State transitions summarized
 
@@ -856,10 +853,10 @@ A. validator red    (1 error: video)
 A. validator green  (0 errors)
    ↓
 B. version-sync skipped (no secrets)
-   ↓ user picks manual
+   ↓ user picks the dashboard
 C. summary + confirm
    ↓ user confirms
-D. `npm run zip` → skill creates the item, fills every tab and submits via cws-dashboard.mjs
+D. zip → skill creates the item, fills every tab, submits and watches via cws-dashboard.mjs
 ```
 
 If the user had CWS secrets configured, Phase D would instead run `npm run ship` end-to-end and reach a `live` / `in-review` / `rejected` terminal state.
@@ -885,5 +882,5 @@ If the user had CWS secrets configured, Phase D would instead run `npm run ship`
 - Does not re-implement validator rules. If you're tempted to inline a rule check here, stop — that logic lives in `scripts/validate-cws.ts`.
 - Does not silently bump the version. `npm version patch` runs only on explicit user confirmation.
 - Does not retry submissions automatically. On `failed` / `timeout` / `rejected`, offer the user a retry; don't loop.
-- Does not upload a new version of an existing item through the dashboard. That goes through the API.
+- Does not sign in to Google. When the dashboard asks for it, the user does that.
 - Does not invent rejection codes or fix recipes for rejections it doesn't understand. Use Recipe R-unknown.

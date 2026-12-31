@@ -428,7 +428,7 @@ Session 6 (video) after 3 and 5 ship — retrofits delegation into both of those
      - Permissions removed → informational. Usually fine, but flag if it's a permission the listing description mentions (the user may need to update listing copy too).
      - Broadened host patterns (e.g., `https://example.com/*` → `https://*/*`) → big warn. Treat as high-risk.
      - `optional_host_permissions` additions → lower risk, but still flag.
-   - Coach the user: "CWS's Privacy tab has a 'Permissions justification' field. For any new permission above, write one sentence per permission explaining why — reviewers read these. Here's a draft you can paste: [generate]."
+   - Coach the user: "CWS's Privacy tab has a 'Permissions justification' field. For any new permission above, write one sentence per permission explaining why — reviewers read these. I'll put these in `store/listing.json` and fill them in: [generate]."
 
 3. Update cws-ship's rejection-recovery recipes — add "Update rejected for change of functionality" entry, pointing back to Phase A.4's output.
 
@@ -450,7 +450,7 @@ npm run check:cws:ship                           # still 6 errors on fresh facto
 
 Unit-testable? Phase A.4's diff logic is — write a small test that exercises `diffPermissions(local, live)` against fixture data. Do this; it's cheap and the rule is subtle.
 
-**Out of scope:** Automated CWS dashboard edits (no stable API). Auto-generating the listing description diff (judgment-heavy — belongs to cws-content in a future session).
+**Out of scope:** Auto-generating the listing description diff (judgment-heavy — belongs to cws-content in a future session).
 
 **Risks:**
 - CWS API may not expose live permissions cleanly. Probe it before designing the diff — if the API only returns a subset, scope accordingly.

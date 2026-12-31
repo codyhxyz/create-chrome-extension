@@ -1,3 +1,22 @@
+## [0.5.0] — 2026-12-31
+
+### Added
+- **Updates need no API credentials.** `cws-dashboard.mjs upload <itemId> <zip>` puts a new version in the item's draft and reads the version back. Then `fill` and `submit`, as for a first submission.
+- `watch <itemId>` reads the status every 30 minutes and ends when the review is over.
+- `npm run test:dashboard`, also in CI: runs the script against a stand-in for Chrome and the dashboard.
+
+### Changed
+- `cws-ship` and the publishing directive no longer hand an update's zip to the user. Private to Public is written down: change `visibility`, `fill`, `submit`; no new version.
+- `js` returns objects, numbers and `null` as they are, no longer as text ("[object Object]"). A snippet that throws or does not parse is now an error.
+- `submit` and `cancel-review` exit 1 with `status-did-not-change` when the store does not confirm.
+
+### Fixed
+- `submit` reported `ok: false` for an update that had gone through: the open page keeps its old status. It now loads the page again. `cancel-review` had the same flaw, and reported `ok: true` whatever happened.
+- When Google wants the user to sign in again, every command says `not-signed-in`, where it used to say `dashboard-did-not-load`, and `doctor` loads the dashboard before it says ok. Other pages that don't load are quoted in the error.
+- Commands could read the page they were leaving instead of the one they had asked for.
+- `save` loaded the form again before saving it, which could drop what `set` had filled in.
+- `create --dry-run` no longer opens the upload dialog.
+
 ## [0.4.0] — 2026-12-30
 
 ### Added

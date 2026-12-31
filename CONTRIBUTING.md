@@ -15,9 +15,10 @@ Short version: read [ARCHITECTURE.md](ARCHITECTURE.md) before adding a feature. 
 npm run compile           # TypeScript green
 npm run check:cws         # structural validator green (17 rules)
 npm run test:validator    # validator snapshot test
+npm run test:dashboard    # cws-dashboard.mjs against a stand-in for Chrome
 ```
 
-Both must pass. CI runs these on every push.
+All must pass. CI runs these on every push.
 
 `npm run check:cws:ship` will be red on a fresh fork — that's correct and expected (see the two-tier check model in ARCHITECTURE.md). Don't "fix" it by populating real-looking placeholders.
 

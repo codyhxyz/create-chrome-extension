@@ -22,6 +22,7 @@
 - Support: [URL or email]
 
 ## Build & Upload
+On macOS, the `cws-ship` skill does all of this.
 - [ ] `npm run zip` to create submission package
 - [ ] Upload .output/[name]-[version]-chrome.zip to CWS dashboard
 - [ ] Fill all listing fields
